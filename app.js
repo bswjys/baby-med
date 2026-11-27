@@ -1,0 +1,1437 @@
+/* ═════════════════════════════════════════════════════════════
+   우리 아기 약·병원 · 복약·병원 기록 노트
+   - 이 기기(localStorage)에 먼저 저장 → 설정에서 부부 실시간 공유
+   ═════════════════════════════════════════════════════════════ */
+(() => {
+  'use strict';
+
+  /* ───────── 기본값 ───────── */
+  const VERSION = '1';
+  const STORE_KEY = 'babymed.v1';
+  const WHO_KEY = 'babymed.who.v1';
+  const SHARE_KEY = 'babymed.share.v1';
+  const DIRTY_KEY = 'babymed.dirty.v1';
+
+  const DEFAULT_FIREBASE_URL = 'https://baby-feeding-9f820-default-rtdb.asia-southeast1.firebasedatabase.app';
+  const ROOM_ROOT = 'baby_med_rooms';
+  const APP_URL = 'https://bswjys.github.io/baby-med/';
+  const REQ_TIMEOUT = 8000;
+  const POLL_MS = 5000;
+
+  const FORMS = [
+    { id: 'syrup', label: '시럽', emoji: '🧴' },
+    { id: 'powder', label: '가루약', emoji: '🥄' },
+    { id: 'pill', label: '알약', emoji: '💊' },
+    { id: 'suppository', label: '좌약', emoji: '💠' },
+    { id: 'ointment', label: '연고', emoji: '🫙' },
+    { id: 'other', label: '기타', emoji: '➕' },
+  ];
+  const FORM_MAP = Object.fromEntries(FORMS.map((f) => [f.id, f]));
+
+  const SYMPTOMS = ['열', '기침', '콧물', '가래', '설사', '구토', '발진', '인후통', '복통', '식욕부진'];
+
+  const MED_QUICK = ['타이레놀 시럽', '부루펜 시럽', '해열제', '항생제', '유산균', '코푸 시럽', '기침·가래약', '알레르기약'];
+  const DOSE_QUICK = ['2.5ml', '5ml', '7.5ml', '1포', '1정', '반 정'];
+
+  const WHO = { mom: '엄마', dad: '아빠' };
+  const MAX_PHOTOS = { med: 2, visit: 3 };
+
+  /* ───────── 작은 도구 ───────── */
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+
+  const ts = (v) => {
+    const t = new Date(v).getTime();
+    return Number.isFinite(t) ? t : 0;
+  };
+  const numOrNull = (v) => {
+    if (v === '' || v == null) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const money = (n) => (Number(n) || 0).toLocaleString('ko-KR');
+
+  function localKey(d) {
+    const x = d instanceof Date ? d : new Date(d || Date.now());
+    if (isNaN(x)) return '';
+    return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}`;
+  }
+  function monthKey(d) {
+    return localKey(d).slice(0, 7);
+  }
+  function timeLabel(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const h = d.getHours();
+    const ampm = h < 12 ? '오전' : '오후';
+    const hh = h % 12 === 0 ? 12 : h % 12;
+    const t = `${ampm} ${hh}:${pad2(d.getMinutes())}`;
+    const today = localKey(d) === localKey();
+    return today ? `오늘 ${t}` : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`;
+  }
+  function clockLabel(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const h = d.getHours();
+    const ampm = h < 12 ? '오전' : '오후';
+    const hh = h % 12 === 0 ? 12 : h % 12;
+    return `${ampm} ${hh}:${pad2(d.getMinutes())}`;
+  }
+  function dayLabel(dateKey) {
+    const today = localKey();
+    const y = new Date(Date.now() - 86400000);
+    if (dateKey === today) return '오늘';
+    if (dateKey === localKey(y)) return '어제';
+    const [yy, mm, dd] = dateKey.split('-').map(Number);
+    const d = new Date(yy, (mm || 1) - 1, dd || 1);
+    return `${mm}월 ${dd}일 ${WEEK[d.getDay()]}요일`;
+  }
+  function shortDate(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  }
+  function elapsedText(ms) {
+    const gap = Math.max(0, Number(ms) || 0);
+    if (gap < 60000) return '방금';
+    const m = Math.floor(gap / 60000);
+    if (m < 60) return `${m}분 지남`;
+    const h = Math.floor(m / 60);
+    const mm = m % 60;
+    if (h < 24) return mm ? `${h}시간 ${mm}분 지남` : `${h}시간 지남`;
+    const d = Math.floor(h / 24);
+    const hh = h % 24;
+    return hh ? `${d}일 ${hh}시간 지남` : `${d}일 지남`;
+  }
+  function toLocalInput(d) {
+    const x = d instanceof Date ? d : new Date(d || Date.now());
+    if (isNaN(x)) return toLocalInput(new Date());
+    return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}T${pad2(x.getHours())}:${pad2(x.getMinutes())}`;
+  }
+  function fromLocalInput(v) {
+    if (!v) return null;
+    const d = new Date(v);
+    return isNaN(d) ? null : d;
+  }
+  function uid() {
+    return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  }
+  function josa(word, withFinal, withoutFinal) {
+    const str = String(word || '');
+    if (!str) return withoutFinal;
+    const code = str.charCodeAt(str.length - 1);
+    if (code < 0xAC00 || code > 0xD7A3) return withoutFinal;
+    return (code - 0xAC00) % 28 === 0 ? withoutFinal : withFinal;
+  }
+
+  /* ───────── 상태 ───────── */
+  const state = { records: [] };
+  let who = 'mom';
+  let currentKind = 'med';
+  let draft = null;
+  let deleteArmed = false;
+  let deleteTimer = null;
+  let toastTimer = null;
+  let pendingPhotoKind = 'receipt';
+  let lockY = 0;
+  let confirmResolver = null;
+  let restoreBusy = false;
+
+  const share = { url: DEFAULT_FIREBASE_URL, room: '', linked: false };
+  const net = { mode: 'local', es: null, pollTimer: null, fails: 0, synced: false, dirty: new Set(), flushing: false };
+
+  /* ───────── 저장 / 불러오기 ───────── */
+  function normalizePhotos(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const p of list) {
+      if (!p) continue;
+      if (typeof p === 'string') {
+        if (p.startsWith('data:image')) out.push({ src: p, kind: 'receipt' });
+        continue;
+      }
+      if (typeof p.src === 'string' && p.src.startsWith('data:image')) {
+        out.push({ src: p.src, kind: p.kind === 'rx' ? 'rx' : 'receipt' });
+      }
+    }
+    return out.slice(0, 4);
+  }
+
+  function normalizeRecord(r) {
+    if (!r || typeof r !== 'object') return null;
+    const kind = r.kind === 'visit' ? 'visit' : 'med';
+    const at = typeof r.at === 'string' && ts(r.at) ? r.at : new Date().toISOString();
+    const base = {
+      id: typeof r.id === 'string' && r.id ? r.id : uid(),
+      kind,
+      who: r.who === 'dad' ? 'dad' : 'mom',
+      at,
+      updatedAt: Number(r.updatedAt) || ts(at) || Date.now(),
+      createdAt: Number(r.createdAt) || Number(r.updatedAt) || ts(at) || Date.now(),
+      deleted: !!r.deleted,
+      photos: normalizePhotos(r.photos),
+    };
+    if (kind === 'med') {
+      base.name = String(r.name || '').slice(0, 30);
+      base.form = FORM_MAP[r.form] ? r.form : 'other';
+      base.dose = String(r.dose || '').slice(0, 12);
+      base.temp = numOrNull(r.temp);
+      base.symptoms = Array.isArray(r.symptoms) ? r.symptoms.filter((s) => typeof s === 'string' && s).map((s) => s.slice(0, 12)).slice(0, 10) : [];
+      base.cost = numOrNull(r.cost);
+      if (!base.name) return null;
+    } else {
+      base.hospital = String(r.hospital || '').slice(0, 30);
+      base.doctor = String(r.doctor || '').slice(0, 20);
+      base.note = String(r.note || '').slice(0, 300);
+      base.cost = numOrNull(r.cost);
+      base.next = /^\d{4}-\d{2}-\d{2}$/.test(String(r.next || '')) ? r.next : '';
+      if (!base.hospital) return null;
+    }
+    return base;
+  }
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw) {
+        const data = JSON.parse(raw);
+        const list = Array.isArray(data) ? data : (data && data.records);
+        if (Array.isArray(list)) {
+          state.records = list.map(normalizeRecord).filter(Boolean);
+        }
+      }
+    } catch (e) { /* 무시 */ }
+
+    try {
+      const w = localStorage.getItem(WHO_KEY);
+      if (WHO[w]) who = w;
+    } catch (e) { /* 무시 */ }
+
+    try {
+      const raw = localStorage.getItem(SHARE_KEY);
+      if (raw) {
+        const d = JSON.parse(raw);
+        if (typeof d.url === 'string') share.url = normDb(d.url);
+        if (typeof d.room === 'string') share.room = normRoom(d.room);
+      }
+    } catch (e) { /* 무시 */ }
+    if (!share.url) share.url = DEFAULT_FIREBASE_URL;
+
+    try {
+      const arr = JSON.parse(localStorage.getItem(DIRTY_KEY) || '[]');
+      if (Array.isArray(arr)) arr.forEach((id) => { if (typeof id === 'string') net.dirty.add(id); });
+    } catch (e) { /* 무시 */ }
+
+    try {
+      const linked = normRoom(new URLSearchParams(location.search).get('room') || '');
+      if (roomValid(linked)) {
+        share.room = linked;
+        share.linked = true;
+        persistShare();
+      }
+    } catch (e) { /* 무시 */ }
+  }
+
+  function persist() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ records: state.records, savedAt: Date.now() })); } catch (e) { /* 무시 */ }
+  }
+  function persistWho() { try { localStorage.setItem(WHO_KEY, who); } catch (e) { /* 무시 */ } }
+  function persistShare() { try { localStorage.setItem(SHARE_KEY, JSON.stringify({ url: share.url, room: share.room })); } catch (e) { /* 무시 */ } }
+  function persistDirty() { try { localStorage.setItem(DIRTY_KEY, JSON.stringify(Array.from(net.dirty))); } catch (e) { /* 무시 */ } }
+
+  /* ───────── 조회 ───────── */
+  function live(kind) {
+    return state.records
+      .filter((r) => !r.deleted && r.kind === kind)
+      .sort((a, b) => ts(b.at) - ts(a.at));
+  }
+
+  function medStats() {
+    const meds = live('med');
+    const now = Date.now();
+    const past = meds.filter((r) => ts(r.at) <= now + 60000);
+    const last = past[0] || null;
+    const today = meds.filter((r) => localKey(r.at) === localKey()).length;
+    const mk = monthKey();
+    const cost = meds.filter((r) => monthKey(r.at) === mk).reduce((s, r) => s + (Number(r.cost) || 0), 0);
+    return { meds, last, today, cost, elapsed: last ? Math.max(0, now - ts(last.at)) : null };
+  }
+
+  function visitStats() {
+    const visits = live('visit');
+    const recent = visits[0] || null;
+    const mk = monthKey();
+    const thisMonth = visits.filter((r) => monthKey(r.at) === mk);
+    const cost = thisMonth.reduce((s, r) => s + (Number(r.cost) || 0), 0);
+    return { visits, recent, monthCount: thisMonth.length, cost };
+  }
+
+  /* ───────── 요약 + 목록 그리기 ───────── */
+  function renderSummaries() {
+    const m = medStats();
+    if (m.last) {
+      $('medLast').textContent = `${m.last.name} · ${elapsedText(m.elapsed)}`;
+      const bits = [];
+      if (m.last.dose) bits.push(m.last.dose);
+      bits.push(timeLabel(m.last.at));
+      if (m.last.temp != null) bits.push(`${formatTemp(m.last.temp)}°C`);
+      $('medLastWhen').textContent = bits.join(' · ');
+    } else {
+      $('medLast').textContent = '아직 기록이 없어요';
+      $('medLastWhen').textContent = '약을 먹이면 여기에 시간이 쌓여요';
+    }
+    $('medToday').textContent = String(m.today);
+    $('medMonthCost').textContent = money(m.cost);
+    $('medCountLabel').textContent = `${m.meds.length}건`;
+
+    const v = visitStats();
+    if (v.recent) {
+      $('visitRecent').textContent = v.recent.hospital;
+      $('visitRecentWhen').textContent = `${timeLabel(v.recent.at)}${v.recent.doctor ? ` · ${v.recent.doctor}` : ''}`;
+    } else {
+      $('visitRecent').textContent = '아직 방문 기록이 없어요';
+      $('visitRecentWhen').textContent = '병원에 다녀오면 여기에 남겨요';
+    }
+    $('visitMonthCount').textContent = String(v.monthCount);
+    $('visitMonthCost').textContent = money(v.cost);
+    $('visitCountLabel').textContent = `${v.visits.length}건`;
+  }
+
+  function formatTemp(t) {
+    const n = Number(t);
+    if (!Number.isFinite(n)) return '';
+    return Number.isInteger(n) ? String(n) : n.toFixed(1);
+  }
+
+  function groupByDay(recs) {
+    const groups = [];
+    const index = new Map();
+    recs.forEach((r) => {
+      const key = localKey(r.at);
+      if (!index.has(key)) {
+        index.set(key, { key, items: [] });
+        groups.push(index.get(key));
+      }
+      index.get(key).items.push(r);
+    });
+    return groups;
+  }
+
+  function medItemHTML(r) {
+    const shape = FORM_MAP[r.form] || FORM_MAP.other;
+    const meta = [];
+    if (r.dose) meta.push(esc(r.dose));
+    meta.push(esc(clockLabel(r.at)));
+    if (r.temp != null) meta.push(`${esc(formatTemp(r.temp))}°C`);
+    const syms = (r.symptoms || []).map((s) => `<span class="sym">${esc(s)}</span>`).join('');
+    const foot = [];
+    if (r.cost != null) foot.push(`약국 ${money(r.cost)}원`);
+    const thumbs = r.photos.length
+      ? `<div class="item-thumbs">${r.photos.slice(0, 2).map((p) => `<img src="${p.src}" alt="영수증 사진">`).join('')}</div>`
+      : '';
+    return `
+      <button type="button" class="card-item" data-id="${esc(r.id)}" data-kind="med">
+        <div class="item-top">
+          <span class="badge form">${shape.emoji} ${esc(shape.label)}</span>
+          <span class="item-name">${esc(r.name)}</span>
+          <span class="item-spacer"></span>
+          <span class="badge" data-who="${r.who}">${WHO[r.who]}</span>
+        </div>
+        <div class="item-meta">${meta.map((x) => `<span>${x}</span>`).join('<i class="dot">·</i>')}</div>
+        ${syms ? `<div class="item-syms">${syms}</div>` : ''}
+        ${(foot.length || thumbs) ? `<div class="item-foot">${foot.map((x) => `<span>${esc(x)}</span>`).join('')}${thumbs}</div>` : ''}
+      </button>`;
+  }
+
+  function nextLabel(next) {
+    if (!next) return '';
+    const [y, m, d] = next.split('-').map(Number);
+    if (!y || !m || !d) return '';
+    const target = new Date(y, m - 1, d);
+    const today = new Date();
+    const days = Math.round((new Date(target.getFullYear(), target.getMonth(), target.getDate())
+      - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+    const base = `다음 ${m}월 ${d}일`;
+    if (days === 0) return `${base} · 오늘`;
+    if (days > 0) return `${base} · D-${days}`;
+    return base;
+  }
+
+  function visitItemHTML(r) {
+    const meta = [];
+    if (r.doctor) meta.push(esc(r.doctor));
+    meta.push(esc(timeLabel(r.at)));
+    const foot = [];
+    if (r.cost != null) foot.push(`병원비 ${money(r.cost)}원`);
+    const next = nextLabel(r.next);
+    const thumbs = r.photos.length
+      ? `<div class="item-thumbs">${r.photos.slice(0, 3).map((p) => `<img src="${p.src}" alt="진료 사진">`).join('')}</div>`
+      : '';
+    return `
+      <button type="button" class="card-item" data-id="${esc(r.id)}" data-kind="visit">
+        <div class="item-top">
+          <span class="badge mint">🏥</span>
+          <span class="item-name">${esc(r.hospital)}</span>
+          <span class="item-spacer"></span>
+          <span class="badge" data-who="${r.who}">${WHO[r.who]}</span>
+        </div>
+        <div class="item-meta">${meta.map((x) => `<span>${x}</span>`).join('<i class="dot">·</i>')}</div>
+        ${r.note ? `<p class="item-note">${esc(r.note)}</p>` : ''}
+        ${(foot.length || next || thumbs) ? `<div class="item-foot">${foot.map((x) => `<span>${esc(x)}</span>`).join('')}${next ? `<span class="badge warn">${esc(next)}</span>` : ''}${thumbs}</div>` : ''}
+      </button>`;
+  }
+
+  function renderList(kind) {
+    const recs = live(kind);
+    const listEl = kind === 'med' ? $('medList') : $('visitList');
+    const emptyEl = kind === 'med' ? $('medEmpty') : $('visitEmpty');
+    const groups = groupByDay(recs);
+    listEl.innerHTML = groups.map((g) => `
+      <div class="day">
+        <div class="day-head"><span>${esc(dayLabel(g.key))}</span></div>
+        ${g.items.map((r) => (kind === 'med' ? medItemHTML(r) : visitItemHTML(r))).join('')}
+      </div>`).join('');
+    emptyEl.hidden = recs.length > 0;
+  }
+
+  function render() {
+    renderSummaries();
+    renderList('med');
+    renderList('visit');
+  }
+
+  /* ───────── 탭 ───────── */
+  function setKind(kind, opts) {
+    currentKind = kind === 'visit' ? 'visit' : 'med';
+    document.querySelectorAll('.seg-btn').forEach((b) => {
+      const on = b.dataset.kind === currentKind;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $('viewMed').hidden = currentKind !== 'med';
+    $('viewVisit').hidden = currentKind !== 'visit';
+    if (!(opts && opts.silent)) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /* ───────── 시트 열기/닫기 + 스크롤 고정 ───────── */
+  function anyModalOpen() {
+    return !$('medWrap').hidden || !$('visitWrap').hidden || !$('setWrap').hidden
+      || !$('confirmWrap').hidden || !$('photoViewer').hidden;
+  }
+  function syncLock() {
+    const locked = document.body.classList.contains('modal-open');
+    if (anyModalOpen() && !locked) {
+      lockY = window.scrollY || 0;
+      document.body.style.top = `-${lockY}px`;
+      document.body.classList.add('modal-open');
+    } else if (!anyModalOpen() && locked) {
+      document.body.classList.remove('modal-open');
+      document.body.style.top = '';
+      window.scrollTo(0, lockY);
+    }
+  }
+  function show(id) {
+    $(id).hidden = false;
+    syncLock();
+  }
+  function hide(id) {
+    $(id).hidden = true;
+    syncLock();
+  }
+
+  function openSheet(id) {
+    hide('medWrap');
+    hide('visitWrap');
+    hide('setWrap');
+    $(id).hidden = false;
+    syncLock();
+  }
+
+  /* ───────── 토스트 ───────── */
+  function showToast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.hidden = false;
+    requestAnimationFrame(() => t.classList.add('show'));
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      t.classList.remove('show');
+      setTimeout(() => { t.hidden = true; }, 220);
+    }, 2200);
+  }
+
+  /* ───────── 사진 ───────── */
+  function compressImage(file, maxSide = 860, quality = 0.68) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) throw new Error('empty image');
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement('canvas');
+          cv.width = cw;
+          cv.height = ch;
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          URL.revokeObjectURL(url);
+          resolve({ src: cv.toDataURL('image/jpeg', quality), w: cw, h: ch });
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('이미지를 읽지 못했어요'));
+      };
+      img.src = url;
+    });
+  }
+
+  function photoTagLabel(kind) {
+    return kind === 'rx' ? '처방전' : '영수증';
+  }
+
+  function renderPhotos() {
+    if (!draft) return;
+    const max = MAX_PHOTOS[draft.kind] || 2;
+    const grid = draft.kind === 'med' ? $('medPhotos') : $('visitPhotos');
+    if (!grid) return;
+    const cells = draft.photos.map((p, idx) => `
+      <div class="photo-cell">
+        <button type="button" class="photo" data-photo="${idx}" aria-label="${esc(photoTagLabel(p.kind))} 사진 ${idx + 1} 크게 보기">
+          <img src="${p.src}" alt="${esc(photoTagLabel(p.kind))} 사진 ${idx + 1}">
+          <i class="photo-tag">${esc(photoTagLabel(p.kind))}</i>
+        </button>
+        <button type="button" class="photo-del" data-photo-del="${idx}" aria-label="사진 ${idx + 1} 빼기">×</button>
+      </div>`).join('');
+    const add = draft.photos.length < max
+      ? `<button type="button" class="photo-add" data-photo-add="1" aria-label="사진 추가"><b>＋</b>사진 ${draft.photos.length}/${max}</button>`
+      : '';
+    grid.innerHTML = cells + add;
+  }
+
+  async function addPhotos(files, kind) {
+    if (!draft) return;
+    const max = MAX_PHOTOS[draft.kind] || 2;
+    const list = Array.from(files || []);
+    if (!list.length) return;
+    const room = max - draft.photos.length;
+    if (room <= 0) {
+      showToast(`사진은 ${max}장까지 붙일 수 있어요`);
+      return;
+    }
+    const use = list.slice(0, room);
+    if (list.length > room) showToast(`사진은 ${max}장까지라 ${room}장만 넣었어요`);
+    let failed = 0;
+    for (const file of use) {
+      if (!String(file.type || '').startsWith('image/')) { failed += 1; continue; }
+      try {
+        const shot = await compressImage(file);
+        if (draft.photos.length < max) draft.photos.push({ src: shot.src, kind: kind === 'rx' ? 'rx' : 'receipt' });
+      } catch (err) {
+        failed += 1;
+      }
+    }
+    renderPhotos();
+    if (failed && failed === use.length) showToast('사진을 읽지 못했어요');
+  }
+
+  function openViewer(src, cap) {
+    $('viewerImg').src = src;
+    $('viewerCap').textContent = cap;
+    show('photoViewer');
+  }
+  function closeViewer() {
+    hide('photoViewer');
+    $('viewerImg').removeAttribute('src');
+  }
+
+  /* ───────── who 선택 ───────── */
+  function renderWhoLabel() {
+    const sub = $('brandSub');
+    if (sub) sub.textContent = `${WHO[who]}가 기록 중 · 함께 쓰는 노트`;
+  }
+
+  function setDraftWho(id, value) {
+    if (!draft) return;
+    draft.who = value === 'dad' ? 'dad' : 'mom';
+    document.querySelectorAll(`#${id} .who-btn`).forEach((b) => {
+      b.classList.toggle('on', b.dataset.who === draft.who);
+    });
+    who = draft.who;
+    persistWho();
+    renderWhoLabel();
+  }
+
+  /* ───────── 약 복용 폼 ───────── */
+  function renderNameQuick() {
+    const val = $('medName').value.trim();
+    $('medNameQuick').innerHTML = MED_QUICK.map((n) => `<button type="button" class="chip${n === val ? ' on' : ''}" data-name="${esc(n)}">${esc(n)}</button>`).join('');
+  }
+
+  function renderDoseQuick() {
+    const val = $('medDose').value.trim();
+    $('medDoseQuick').innerHTML = DOSE_QUICK.map((d) => `<button type="button" class="chip${d === val ? ' on' : ''}" data-dose="${esc(d)}">${esc(d)}</button>`).join('');
+  }
+
+  function renderShape() {
+    $('medShape').innerHTML = FORMS.map((f) => `
+      <button type="button" class="shape${draft && draft.form === f.id ? ' on' : ''}" data-form="${f.id}" aria-pressed="${draft && draft.form === f.id ? 'true' : 'false'}">
+        <span aria-hidden="true">${f.emoji}</span>${esc(f.label)}
+      </button>`).join('');
+  }
+
+  function renderSymChips() {
+    const picked = (draft && draft.symptoms) || [];
+    const extras = picked.filter((s) => !SYMPTOMS.includes(s));
+    const all = SYMPTOMS.concat(extras);
+    $('medSymChips').innerHTML = all.map((s) => `
+      <button type="button" class="chip sym${picked.includes(s) ? ' on' : ''}" data-sym="${esc(s)}" aria-pressed="${picked.includes(s) ? 'true' : 'false'}">${esc(s)}</button>`).join('');
+  }
+
+  function openMed(id) {
+    const rec = id ? state.records.find((r) => r.id === id && r.kind === 'med' && !r.deleted) : null;
+    draft = {
+      kind: 'med',
+      id: rec ? rec.id : null,
+      who: rec ? rec.who : who,
+      name: rec ? rec.name : '',
+      form: rec ? rec.form : 'syrup',
+      dose: rec ? rec.dose : '',
+      at: rec ? toLocalInput(rec.at) : toLocalInput(new Date()),
+      temp: rec && rec.temp != null ? String(rec.temp) : '',
+      symptoms: rec ? rec.symptoms.slice() : [],
+      cost: rec && rec.cost != null ? String(rec.cost) : '',
+      photos: rec ? rec.photos.map((p) => ({ ...p })) : [],
+    };
+    $('medTitle').textContent = rec ? '약 복용 수정' : '약 복용 기록';
+    $('medName').value = draft.name;
+    $('medDose').value = draft.dose;
+    $('medAt').value = draft.at;
+    $('medTemp').value = draft.temp;
+    $('medCost').value = draft.cost;
+    renderNameQuick();
+    renderDoseQuick();
+    renderShape();
+    renderSymChips();
+    renderPhotos();
+    setDraftWho('medWho', draft.who);
+    $('medDelete').hidden = !rec;
+    armDelete(false);
+    openSheet('medWrap');
+    $('medWrap').querySelector('.sheet-body').scrollTop = 0;
+  }
+
+  function shake(el) {
+    if (!el) return;
+    el.classList.remove('shake');
+    void el.offsetWidth;
+    el.classList.add('shake');
+    el.focus();
+  }
+
+  function saveMed() {
+    if (!draft || draft.kind !== 'med') return;
+    const name = $('medName').value.trim();
+    if (!name) {
+      shake($('medName'));
+      showToast('약 이름을 먼저 적어 주세요 ✏️');
+      return;
+    }
+    const at = fromLocalInput($('medAt').value) || new Date();
+    const temp = numOrNull($('medTemp').value.trim());
+    const cost = numOrNull($('medCost').value.trim());
+    const existing = draft.id ? state.records.find((r) => r.id === draft.id) : null;
+    const rec = existing ? { ...existing } : { id: uid(), kind: 'med', createdAt: Date.now() };
+    Object.assign(rec, {
+      kind: 'med',
+      who: draft.who,
+      name: name.slice(0, 30),
+      form: draft.form,
+      dose: $('medDose').value.trim().slice(0, 12),
+      at: at.toISOString(),
+      temp: temp == null ? null : Math.min(45, Math.max(30, temp)),
+      symptoms: draft.symptoms.slice(),
+      cost,
+      photos: draft.photos.map((p) => ({ ...p })),
+      updatedAt: Date.now(),
+      deleted: false,
+    });
+    commit(rec);
+    hide('medWrap');
+    setKind('med', { silent: true });
+    render();
+    who = rec.who;
+    persistWho();
+    renderWhoLabel();
+    showToast(existing ? '약 기록을 고쳤어요' : `‘${rec.name}’ 복용을 남겼어요`);
+  }
+
+  function deleteMed() {
+    if (!draft || !draft.id) return;
+    if (!deleteArmed) {
+      armDelete(true);
+      showToast('한 번 더 누르면 삭제돼요');
+      return;
+    }
+    const rec = state.records.find((r) => r.id === draft.id);
+    if (!rec) return;
+    rec.deleted = true;
+    rec.updatedAt = Date.now();
+    commit(rec);
+    hide('medWrap');
+    render();
+    showToast('약 기록을 지웠어요');
+  }
+
+  /* ───────── 병원 폼 ───────── */
+  function renderHospitalQuick() {
+    const names = [];
+    live('visit').forEach((r) => {
+      if (!names.includes(r.hospital)) names.push(r.hospital);
+    });
+    const val = $('visitHospital').value.trim();
+    const chips = names.slice(0, 6);
+    $('visitHospitalQuick').innerHTML = chips.length
+      ? chips.map((n) => `<button type="button" class="chip${n === val ? ' on' : ''}" data-hospital="${esc(n)}">${esc(n)}</button>`).join('')
+      : '<span class="field-hint">병원을 한 번 남기면 여기에 최근 병원이 모여요</span>';
+  }
+
+  function openVisit(id) {
+    const rec = id ? state.records.find((r) => r.id === id && r.kind === 'visit' && !r.deleted) : null;
+    draft = {
+      kind: 'visit',
+      id: rec ? rec.id : null,
+      who: rec ? rec.who : who,
+      hospital: rec ? rec.hospital : '',
+      doctor: rec ? rec.doctor : '',
+      at: rec ? toLocalInput(rec.at) : toLocalInput(new Date()),
+      note: rec ? rec.note : '',
+      cost: rec && rec.cost != null ? String(rec.cost) : '',
+      next: rec ? rec.next : '',
+      photos: rec ? rec.photos.map((p) => ({ ...p })) : [],
+    };
+    $('visitTitle').textContent = rec ? '병원 기록 수정' : '병원 기록';
+    $('visitHospital').value = draft.hospital;
+    $('visitDoctor').value = draft.doctor;
+    $('visitAt').value = draft.at;
+    $('visitNote').value = draft.note;
+    $('visitCost').value = draft.cost;
+    $('visitNext').value = draft.next;
+    renderHospitalQuick();
+    renderPhotos();
+    setDraftWho('visitWho', draft.who);
+    $('visitDelete').hidden = !rec;
+    armDelete(false);
+    openSheet('visitWrap');
+    $('visitWrap').querySelector('.sheet-body').scrollTop = 0;
+  }
+
+  function saveVisit() {
+    if (!draft || draft.kind !== 'visit') return;
+    const hospital = $('visitHospital').value.trim();
+    if (!hospital) {
+      shake($('visitHospital'));
+      showToast('병원 이름을 먼저 적어 주세요 🏥');
+      return;
+    }
+    const at = fromLocalInput($('visitAt').value) || new Date();
+    const cost = numOrNull($('visitCost').value.trim());
+    const next = /^\d{4}-\d{2}-\d{2}$/.test($('visitNext').value) ? $('visitNext').value : '';
+    const existing = draft.id ? state.records.find((r) => r.id === draft.id) : null;
+    const rec = existing ? { ...existing } : { id: uid(), kind: 'visit', createdAt: Date.now() };
+    Object.assign(rec, {
+      kind: 'visit',
+      who: draft.who,
+      hospital: hospital.slice(0, 30),
+      doctor: $('visitDoctor').value.trim().slice(0, 20),
+      at: at.toISOString(),
+      note: $('visitNote').value.trim().slice(0, 300),
+      cost,
+      next,
+      photos: draft.photos.map((p) => ({ ...p })),
+      updatedAt: Date.now(),
+      deleted: false,
+    });
+    commit(rec);
+    $('visitHospital').value = hospital;
+    hide('visitWrap');
+    setKind('visit', { silent: true });
+    render();
+    who = rec.who;
+    persistWho();
+    renderWhoLabel();
+    showToast(existing ? '병원 기록을 고쳤어요' : `‘${rec.hospital}’ 방문을 남겼어요`);
+  }
+
+  function deleteVisit() {
+    if (!draft || !draft.id) return;
+    if (!deleteArmed) {
+      armDelete(true);
+      showToast('한 번 더 누르면 삭제돼요');
+      return;
+    }
+    const rec = state.records.find((r) => r.id === draft.id);
+    if (!rec) return;
+    rec.deleted = true;
+    rec.updatedAt = Date.now();
+    commit(rec);
+    hide('visitWrap');
+    render();
+    showToast('병원 기록을 지웠어요');
+  }
+
+  function armDelete(on) {
+    deleteArmed = !!on;
+    clearTimeout(deleteTimer);
+    ['medDelete', 'visitDelete'].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.textContent = deleteArmed ? '정말 삭제할까요?' : '이 기록 삭제';
+    });
+    if (deleteArmed) deleteTimer = setTimeout(() => armDelete(false), 2600);
+  }
+
+  /* ───────── 저장 반영 (로컬 + 공유) ───────── */
+  function commit(rec) {
+    const idx = state.records.findIndex((r) => r.id === rec.id);
+    if (idx >= 0) state.records[idx] = rec;
+    else state.records.push(rec);
+    persist();
+    pushRecord(rec);
+  }
+
+  /* ═════════ 부부 실시간 공유 (Firebase RTDB REST + SSE) ═════════ */
+  function normDb(u) {
+    let s = String(u || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+    return s.replace(/\/+$/, '');
+  }
+  function normRoom(code) {
+    return String(code || '')
+      .replace(/\s+/g, '')
+      .replace(/[^0-9A-Za-z\uAC00-\uD7A3_-]/g, '')
+      .replace(/[a-z]/g, (c) => c.toUpperCase())
+      .slice(0, 12);
+  }
+  function roomValid(code) {
+    return typeof code === 'string' && code.length >= 2 && code.length <= 12;
+  }
+  const roomReady = () => roomValid(share.room) && !!share.url;
+  const roomBase = () => `${share.url}/${ROOM_ROOT}/${encodeURIComponent(share.room)}`;
+  const roomUrl = () => `${roomBase()}.json`;
+  const recordUrl = (id) => `${roomBase()}/records/${encodeURIComponent(id)}.json`;
+  const inviteLink = () => `${APP_URL}?room=${encodeURIComponent(share.room)}`;
+
+  function randomRoom() {
+    const words = ['아기', '포근', '말랑', '튼튼', '하트', '구름', '별빛', '새싹'];
+    const w = words[Math.floor(Math.random() * words.length)];
+    return normRoom(`${w}${Math.floor(Math.random() * 900 + 100)}`);
+  }
+
+  function fbRequest(method, url, body) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), REQ_TIMEOUT) : null;
+    const opts = { method, cache: 'no-store' };
+    if (ctrl) opts.signal = ctrl.signal;
+    if (body !== undefined) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(url, opts).then((res) => {
+      if (timer) clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.text();
+    }, (err) => {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+  function fbGet(url) {
+    return fbRequest('GET', url).then((txt) => {
+      try { return txt ? JSON.parse(txt) : null; } catch (e) { return null; }
+    });
+  }
+
+  function setMode(mode) {
+    if (net.mode === mode) { renderShareState(); return; }
+    net.mode = mode;
+    renderShareState();
+  }
+
+  function renderShareState() {
+    const dot = $('shareDot');
+    if (dot) dot.dataset.mode = net.mode;
+    const st = $('linkStatus');
+    if (st) {
+      st.dataset.mode = net.mode;
+      if (net.mode === 'live') st.textContent = `● 부부 공유 중 (방: ${share.room})`;
+      else if (net.mode === 'polling') st.textContent = `● 부부 공유 중 (방: ${share.room}) · 5초마다 확인`;
+      else if (net.mode === 'connecting') st.textContent = `연결 중… (방: ${share.room})`;
+      else if (net.mode === 'offline') st.textContent = '오프라인 · 이 기기에 먼저 저장하고 있어요';
+      else if (net.mode === 'error') st.textContent = '연결하지 못했어요 · 방 코드와 인터넷을 확인해 주세요';
+      else st.textContent = '부부 공유 꺼짐 · 이 기기에만 저장돼요';
+    }
+    const leave = $('linkLeave');
+    if (leave) leave.hidden = !share.room;
+    const invite = $('linkInvite');
+    if (invite) invite.hidden = !share.room;
+    const save = $('linkSave');
+    if (save) save.textContent = share.room && net.mode !== 'local' ? '연결하기' : '부부 공유 켜기';
+    const roomInput = $('roomInput');
+    if (roomInput && document.activeElement !== roomInput) roomInput.value = share.room;
+  }
+
+  function connectShare(opts) {
+    closeStream();
+    stopPolling();
+    net.synced = false;
+    net.fails = 0;
+    if (!roomReady()) { setMode('local'); return; }
+    if (navigator.onLine === false) { setMode('offline'); return; }
+    setMode('connecting');
+    openStream();
+    if (opts && opts.announce) showToast(`부부 방 ${share.room}에 연결하고 있어요`);
+  }
+
+  function openStream() {
+    closeStream();
+    if (!roomReady()) { setMode('local'); return; }
+    if (typeof EventSource !== 'function') { startPolling(); return; }
+    let es;
+    try {
+      es = new EventSource(roomUrl());
+    } catch (e) {
+      startPolling();
+      return;
+    }
+    net.es = es;
+    es.addEventListener('open', () => {
+      if (net.es !== es) return;
+      net.fails = 0;
+      setMode('live');
+      fetchRoom().catch(() => {});
+    });
+    es.addEventListener('put', (ev) => onStream(ev.data));
+    es.addEventListener('patch', (ev) => onStream(ev.data));
+    es.onerror = () => {
+      if (net.es !== es) return;
+      try { es.close(); } catch (e) { /* 무시 */ }
+      net.es = null;
+      if (navigator.onLine === false) { setMode('offline'); return; }
+      startPolling();
+    };
+  }
+
+  function closeStream() {
+    if (net.es) {
+      try { net.es.close(); } catch (e) { /* 무시 */ }
+      net.es = null;
+    }
+  }
+
+  function startPolling() {
+    closeStream();
+    if (!roomReady()) { setMode('local'); return; }
+    if (net.pollTimer) return;
+    setMode('polling');
+    const tick = () => {
+      fetchRoom().then(() => { net.fails = 0; if (net.mode !== 'polling') setMode('polling'); })
+        .catch(() => {
+          net.fails += 1;
+          if (navigator.onLine === false) setMode('offline');
+          else if (net.fails >= 3) setMode('error');
+        });
+    };
+    tick();
+    net.pollTimer = setInterval(tick, POLL_MS);
+  }
+
+  function stopPolling() {
+    if (net.pollTimer) { clearInterval(net.pollTimer); net.pollTimer = null; }
+  }
+
+  function onStream(raw) {
+    let msg;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (!msg) return;
+    if (msg.path === '/' && msg.data && typeof msg.data === 'object') applyRoom(msg.data);
+    else fetchRoom();
+  }
+
+  function fetchRoom() {
+    return fbGet(roomUrl()).then((data) => {
+      applyRoom(data);
+      return data;
+    });
+  }
+
+  function applyRoom(data) {
+    const room = (data && typeof data === 'object') ? data : {};
+    const remote = room.records && typeof room.records === 'object' ? room.records : {};
+    const byId = new Map(state.records.map((r) => [r.id, r]));
+    let changed = false;
+
+    Object.keys(remote).forEach((id) => {
+      const clean = normalizeRecord({ ...remote[id], id });
+      if (!clean) return;
+      const local = byId.get(id);
+      if (!local || (Number(clean.updatedAt) || 0) > (Number(local.updatedAt) || 0)) {
+        if (local) Object.assign(local, clean);
+        else { state.records.push(clean); byId.set(id, clean); }
+        changed = true;
+      }
+    });
+
+    if (changed) {
+      persist();
+      render();
+      pushDirtyToRemote(remote);
+    }
+
+    if (!net.synced) {
+      net.synced = true;
+      pushLocalMissing(remote);
+      flushDirty();
+      if (net.mode === 'live' || net.mode === 'polling') {
+        showToast(`부부 방 ${share.room} 연결 · 기록 ${state.records.filter((r) => !r.deleted).length}개`);
+      }
+    }
+  }
+
+  function pushDirtyToRemote(remote) {
+    state.records.forEach((r) => {
+      if (remote[r.id]) return;
+      if (net.dirty.has(r.id)) return;
+      fbRequest('PUT', recordUrl(r.id), r).catch(() => {
+        net.dirty.add(r.id);
+        persistDirty();
+      });
+    });
+  }
+
+  function pushLocalMissing(remote) {
+    state.records.forEach((r) => {
+      if (remote[r.id]) return;
+      if (net.dirty.has(r.id)) return;
+      fbRequest('PUT', recordUrl(r.id), r).catch(() => {
+        net.dirty.add(r.id);
+        persistDirty();
+      });
+    });
+  }
+
+  function pushRecord(rec) {
+    if (!roomReady()) return;
+    if (net.mode === 'local' || net.mode === 'offline') {
+      net.dirty.add(rec.id);
+      persistDirty();
+      return;
+    }
+    fbRequest('PUT', recordUrl(rec.id), rec).then(() => {
+      net.dirty.delete(rec.id);
+      persistDirty();
+    }).catch(() => {
+      net.dirty.add(rec.id);
+      persistDirty();
+    });
+  }
+
+  function flushDirty() {
+    if (!roomReady() || net.flushing || !net.dirty.size) return;
+    net.flushing = true;
+    const ids = Array.from(net.dirty);
+    const jobs = ids.map((id) => {
+      const rec = state.records.find((r) => r.id === id);
+      if (!rec) { net.dirty.delete(id); return Promise.resolve(); }
+      return fbRequest('PUT', recordUrl(id), rec).then(() => { net.dirty.delete(id); }).catch(() => {});
+    });
+    Promise.all(jobs).then(() => {
+      persistDirty();
+      net.flushing = false;
+    });
+  }
+
+  function saveShareFromSheet() {
+    const room = normRoom($('roomInput').value);
+    if (!roomValid(room)) {
+      shake($('roomInput'));
+      showToast('방 코드를 2~12글자로 정해 주세요');
+      return;
+    }
+    const changed = room !== share.room;
+    share.room = room;
+    persistShare();
+    connectShare({ announce: true });
+    renderShareState();
+    if (changed) showToast(`부부 방 ${room} · 초대 링크를 보내 보세요`);
+  }
+
+  function leaveShare() {
+    share.room = '';
+    persistShare();
+    closeStream();
+    stopPolling();
+    setMode('local');
+    renderShareState();
+    showToast('부부 공유를 껐어요 · 이 기기에만 저장돼요');
+  }
+
+  async function copyInvite() {
+    if (!share.room) return;
+    const link = inviteLink();
+    try {
+      await navigator.clipboard.writeText(link);
+      showToast('초대 링크를 복사했어요 🔗');
+    } catch (e) {
+      showToast(`초대 링크 · ${link}`);
+    }
+  }
+
+  /* ───────── 백업 / 복원 ───────── */
+  function backup() {
+    const payload = {
+      app: 'baby-med',
+      version: VERSION,
+      exportedAt: new Date().toISOString(),
+      records: state.records,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `baby-med-backup-${localKey()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    showToast('백업 파일을 내려받았어요');
+  }
+
+  function askConfirm(title, desc, okLabel) {
+    $('confirmTitle').textContent = title;
+    $('confirmDesc').textContent = desc || '';
+    $('confirmOk').textContent = okLabel || '확인';
+    show('confirmWrap');
+    return new Promise((resolve) => { confirmResolver = resolve; });
+  }
+  function resolveConfirm(value) {
+    hide('confirmWrap');
+    const fn = confirmResolver;
+    confirmResolver = null;
+    if (fn) fn(value);
+  }
+
+  async function restoreFromFile(file) {
+    if (!file || restoreBusy) return;
+    restoreBusy = true;
+    let data = null;
+    try {
+      data = JSON.parse(await file.text());
+    } catch (err) {
+      restoreBusy = false;
+      showToast('백업 파일을 읽을 수 없어요');
+      return;
+    }
+    const list = Array.isArray(data) ? data : (data && data.records);
+    if (!Array.isArray(list)) {
+      restoreBusy = false;
+      showToast('백업 파일이 아니에요');
+      return;
+    }
+    const clean = list.map(normalizeRecord).filter(Boolean);
+    if (!clean.length) {
+      restoreBusy = false;
+      showToast('불러올 기록이 없어요');
+      return;
+    }
+
+    const ok = await askConfirm(`${clean.length}개 기록을 불러올까요?`, '지금 있는 기록은 백업에 있는 내용으로 바뀌어요.', '불러오기');
+    if (!ok) {
+      restoreBusy = false;
+      return;
+    }
+
+    const prev = state.records.slice();
+    state.records = clean;
+    if (!safePersist()) {
+      state.records = prev;
+      restoreBusy = false;
+      showToast('저장 공간이 부족해 불러오지 못했어요');
+      return;
+    }
+    const merged = new Map();
+    clean.forEach((r) => merged.set(r.id, r));
+    state.records = Array.from(merged.values());
+    state.records.forEach((r) => pushRecord(r));
+    render();
+    hide('setWrap');
+    showToast(`${clean.length}개 기록을 불러왔어요`);
+    restoreBusy = false;
+  }
+
+  function safePersist() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({ records: state.records, savedAt: Date.now() }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /* ───────── 이벤트 ───────── */
+  function bind() {
+    document.querySelectorAll('.seg-btn').forEach((b) => {
+      b.addEventListener('click', () => setKind(b.dataset.kind));
+    });
+    $('brandHome').addEventListener('click', () => setKind('med'));
+
+    $('addMedBtn').addEventListener('click', () => openMed(null));
+    $('addVisitBtn').addEventListener('click', () => openVisit(null));
+
+    $('medList').addEventListener('click', (e) => {
+      const item = e.target.closest('.card-item');
+      if (!item) return;
+      openMed(item.dataset.id);
+    });
+    $('visitList').addEventListener('click', (e) => {
+      const item = e.target.closest('.card-item');
+      if (!item) return;
+      openVisit(item.dataset.id);
+    });
+
+    /* 약 폼 */
+    $('medName').addEventListener('input', renderNameQuick);
+    $('medName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveMed(); } });
+    $('medNameQuick').addEventListener('click', (e) => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      $('medName').value = btn.dataset.name;
+      renderNameQuick();
+    });
+    $('medShape').addEventListener('click', (e) => {
+      const btn = e.target.closest('.shape');
+      if (!btn) return;
+      draft.form = btn.dataset.form;
+      renderShape();
+    });
+    $('medDose').addEventListener('input', renderDoseQuick);
+    $('medDoseQuick').addEventListener('click', (e) => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      $('medDose').value = btn.dataset.dose;
+      renderDoseQuick();
+      $('medDose').focus();
+    });
+    $('medNow').addEventListener('click', () => { $('medAt').value = toLocalInput(new Date()); });
+    $('medSymChips').addEventListener('click', (e) => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      const s = btn.dataset.sym;
+      const i = draft.symptoms.indexOf(s);
+      if (i >= 0) draft.symptoms.splice(i, 1);
+      else if (draft.symptoms.length < 10) draft.symptoms.push(s);
+      renderSymChips();
+    });
+    const addSym = () => {
+      const v = $('medSymInput').value.trim().slice(0, 12);
+      if (!v) return;
+      if (!draft.symptoms.includes(v)) draft.symptoms.push(v);
+      $('medSymInput').value = '';
+      renderSymChips();
+    };
+    $('medSymAdd').addEventListener('click', addSym);
+    $('medSymInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addSym(); } });
+    $('medWho').addEventListener('click', (e) => {
+      const btn = e.target.closest('.who-btn');
+      if (btn) setDraftWho('medWho', btn.dataset.who);
+    });
+    $('medPhotos').addEventListener('click', (e) => {
+      const del = e.target.closest('[data-photo-del]');
+      if (del) {
+        draft.photos.splice(Number(del.dataset.photoDel), 1);
+        renderPhotos();
+        return;
+      }
+      const add = e.target.closest('[data-photo-add]');
+      if (add) { pendingPhotoKind = 'receipt'; $('medPhotoFile').click(); return; }
+      const shot = e.target.closest('[data-photo]');
+      if (shot) {
+        const p = draft.photos[Number(shot.dataset.photo)];
+        if (p) openViewer(p.src, `${photoTagLabel(p.kind)} 사진`);
+      }
+    });
+    $('medPhotoFile').addEventListener('change', async (e) => {
+      await addPhotos(e.target.files, 'receipt');
+      e.target.value = '';
+    });
+    $('medSave').addEventListener('click', saveMed);
+    $('medDelete').addEventListener('click', deleteMed);
+
+    /* 병원 폼 */
+    $('visitHospital').addEventListener('input', renderHospitalQuick);
+    $('visitHospitalQuick').addEventListener('click', (e) => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      $('visitHospital').value = btn.dataset.hospital;
+      renderHospitalQuick();
+    });
+    $('visitNow').addEventListener('click', () => { $('visitAt').value = toLocalInput(new Date()); });
+    $('visitWho').addEventListener('click', (e) => {
+      const btn = e.target.closest('.who-btn');
+      if (btn) setDraftWho('visitWho', btn.dataset.who);
+    });
+    $('visitRxAdd').addEventListener('click', () => { pendingPhotoKind = 'rx'; $('visitPhotoFile').click(); });
+    $('visitReceiptAdd').addEventListener('click', () => { pendingPhotoKind = 'receipt'; $('visitPhotoFile').click(); });
+    $('visitPhotos').addEventListener('click', (e) => {
+      const del = e.target.closest('[data-photo-del]');
+      if (del) {
+        draft.photos.splice(Number(del.dataset.photoDel), 1);
+        renderPhotos();
+        return;
+      }
+      const add = e.target.closest('[data-photo-add]');
+      if (add) { pendingPhotoKind = 'receipt'; $('visitPhotoFile').click(); return; }
+      const shot = e.target.closest('[data-photo]');
+      if (shot) {
+        const p = draft.photos[Number(shot.dataset.photo)];
+        if (p) openViewer(p.src, `${photoTagLabel(p.kind)} 사진`);
+      }
+    });
+    $('visitPhotoFile').addEventListener('change', async (e) => {
+      await addPhotos(e.target.files, pendingPhotoKind);
+      e.target.value = '';
+    });
+    $('visitSave').addEventListener('click', saveVisit);
+    $('visitDelete').addEventListener('click', deleteVisit);
+
+    /* 시트 닫기 */
+    $('medClose').addEventListener('click', () => hide('medWrap'));
+    $('visitClose').addEventListener('click', () => hide('visitWrap'));
+    $('setClose').addEventListener('click', () => hide('setWrap'));
+    ['medWrap', 'visitWrap', 'setWrap'].forEach((id) => {
+      $(id).addEventListener('click', (e) => {
+        if (e.target === $(id)) hide(id);
+      });
+    });
+
+    /* 설정 · 공유 */
+    $('setBtn').addEventListener('click', () => {
+      renderShareState();
+      show('setWrap');
+    });
+    $('linkSave').addEventListener('click', saveShareFromSheet);
+    $('linkLeave').addEventListener('click', leaveShare);
+    $('linkInvite').addEventListener('click', copyInvite);
+    $('roomNew').addEventListener('click', () => { $('roomInput').value = randomRoom(); });
+    $('roomInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveShareFromSheet(); });
+
+    /* 백업/복원 */
+    $('backupBtn').addEventListener('click', backup);
+    $('restoreBtn').addEventListener('click', () => $('restoreInput').click());
+    $('restoreInput').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) restoreFromFile(file);
+      e.target.value = '';
+    });
+
+    /* 사진 크게 보기 */
+    $('viewerClose').addEventListener('click', closeViewer);
+
+    /* 확인 */
+    $('confirmOk').addEventListener('click', () => resolveConfirm(true));
+    $('confirmCancel').addEventListener('click', () => resolveConfirm(false));
+    $('confirmWrap').addEventListener('click', (e) => { if (e.target === $('confirmWrap')) resolveConfirm(false); });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!$('photoViewer').hidden) closeViewer();
+      else if (!$('confirmWrap').hidden) resolveConfirm(false);
+      else if (!$('setWrap').hidden) hide('setWrap');
+      else if (!$('medWrap').hidden) hide('medWrap');
+      else if (!$('visitWrap').hidden) hide('visitWrap');
+    });
+
+    window.addEventListener('online', () => { if (roomReady()) connectShare(); });
+    window.addEventListener('offline', () => { if (roomReady()) setMode('offline'); });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') renderSummaries();
+    });
+  }
+
+  /* ───────── 시작 ───────── */
+  function init() {
+    load();
+    $('medShape').innerHTML = '';
+    renderNameQuick();
+    renderDoseQuick();
+    $('medSymChips').innerHTML = '';
+    renderSummaries();
+    renderList('med');
+    renderList('visit');
+    bind();
+    setKind('med', { silent: true });
+    setDraftWho('medWho', who);
+    renderWhoLabel();
+    $('appNote').textContent = `우리 아기 약·병원 v${VERSION} · 기록 ${state.records.filter((r) => !r.deleted).length}개`;
+
+    if (roomReady()) {
+      setMode('connecting');
+      setTimeout(() => connectShare(), 350);
+    } else {
+      setMode('local');
+    }
+
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && !anyModalOpen()) renderSummaries();
+    }, 20000);
+
+    window.__babymed = {
+      version: VERSION,
+      get records() { return state.records.map((r) => ({ ...r })); },
+      get who() { return who; },
+      get kind() { return currentKind; },
+      get mode() { return net.mode; },
+      get share() { return { url: share.url, room: share.room }; },
+      get summary() {
+        const m = medStats();
+        const v = visitStats();
+        return {
+          lastMed: m.last ? { name: m.last.name, at: m.last.at, elapsedMs: m.elapsed } : null,
+          medToday: m.today,
+          medMonthCost: m.cost,
+          recentHospital: v.recent ? v.recent.hospital : null,
+          visitMonthCount: v.monthCount,
+          visitMonthCost: v.cost,
+        };
+      },
+      elapsedText,
+      openMed,
+      openVisit,
+      maxPhotos: { ...MAX_PHOTOS },
+      photos: () => (draft ? draft.photos.map((p) => ({ kind: p.kind, len: p.src.length })) : []),
+      photoSrcs: () => (draft ? draft.photos.map((p) => p.src) : []),
+      draft: () => (draft ? JSON.parse(JSON.stringify({ ...draft, photos: draft.photos.map((p) => ({ kind: p.kind })) })) : null),
+    };
+    document.documentElement.dataset.ready = '1';
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

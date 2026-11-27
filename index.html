@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>우리 아기 약·병원 · 복약·병원 기록 노트</title>
+<meta name="theme-color" content="#F2F4F6">
+<meta name="description" content="아기 약 복용과 병원 방문을 엄마·아빠가 함께 기록하는 노트">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="아기 약·병원">
+<link rel="stylesheet" href="./styles.css?v=1">
+</head>
+<body>
+
+<div class="app" id="appRoot">
+
+  <!-- ───────── 상단 ───────── -->
+  <header class="topbar">
+    <button type="button" class="brand" id="brandHome" aria-label="우리 아기 약·병원 · 약 복용 화면으로">
+      <span class="brand-mark" aria-hidden="true">💊</span>
+      <span class="brand-text">
+        <strong>우리 아기 약·병원</strong>
+        <small id="brandSub">엄마·아빠가 함께 쓰는 기록</small>
+      </span>
+    </button>
+    <div class="top-tools">
+      <button type="button" class="icon-btn" id="setBtn" aria-label="설정 · 가족 공유와 백업" title="설정">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3.1"></circle>
+          <path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"></path>
+        </svg>
+        <i class="share-dot" id="shareDot" data-mode="local" aria-hidden="true"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- ───────── 탭 (약 복용 / 병원 기록) ───────── -->
+  <div class="seg-wrap">
+    <div class="seg" id="kindTabs" role="tablist" aria-label="기록 종류">
+      <button type="button" class="seg-btn on" data-kind="med" role="tab" aria-selected="true">💊 약 복용</button>
+      <button type="button" class="seg-btn" data-kind="visit" role="tab" aria-selected="false">🏥 병원 기록</button>
+    </div>
+  </div>
+
+  <main>
+    <!-- ═════════ 약 복용 ═════════ -->
+    <section class="view" id="viewMed" role="tabpanel" aria-label="약 복용">
+      <div class="sum-card">
+        <p class="sum-kicker">마지막 복용</p>
+        <p class="sum-main" id="medLast">아직 기록이 없어요</p>
+        <p class="sum-sub" id="medLastWhen">약을 먹이면 여기에 시간이 쌓여요</p>
+        <div class="sum-split">
+          <div class="sum-cell">
+            <p class="sum-label">오늘 복용</p>
+            <p class="sum-value"><b id="medToday">0</b><span>회</span></p>
+          </div>
+          <div class="sum-cell">
+            <p class="sum-label">이번 달 약국비</p>
+            <p class="sum-value"><b id="medMonthCost">0</b><span>원</span></p>
+          </div>
+        </div>
+      </div>
+
+      <button type="button" class="btn-primary wide add-btn" id="addMedBtn"><span aria-hidden="true">＋</span> 약 복용 기록</button>
+
+      <div class="list-head">
+        <h2>복용 기록</h2>
+        <span class="list-sub" id="medCountLabel">0건</span>
+      </div>
+      <div class="list" id="medList"></div>
+      <p class="empty" id="medEmpty">아직 약 기록이 없어요<br><small>먹인 약을 남겨 두면 다음 시간을 셀 수 있어요</small></p>
+    </section>
+
+    <!-- ═════════ 병원 기록 ═════════ -->
+    <section class="view" id="viewVisit" role="tabpanel" aria-label="병원 기록" hidden>
+      <div class="sum-card mint">
+        <p class="sum-kicker">최근 방문 병원</p>
+        <p class="sum-main" id="visitRecent">아직 방문 기록이 없어요</p>
+        <p class="sum-sub" id="visitRecentWhen">병원에 다녀오면 여기에 남겨요</p>
+        <div class="sum-split">
+          <div class="sum-cell">
+            <p class="sum-label">이번 달 방문</p>
+            <p class="sum-value"><b id="visitMonthCount">0</b><span>회</span></p>
+          </div>
+          <div class="sum-cell">
+            <p class="sum-label">이번 달 병원비</p>
+            <p class="sum-value"><b id="visitMonthCost">0</b><span>원</span></p>
+          </div>
+        </div>
+      </div>
+
+      <button type="button" class="btn-primary wide mint add-btn" id="addVisitBtn"><span aria-hidden="true">＋</span> 병원 기록</button>
+
+      <div class="list-head">
+        <h2>병원 방문</h2>
+        <span class="list-sub" id="visitCountLabel">0건</span>
+      </div>
+      <div class="list" id="visitList"></div>
+      <p class="empty" id="visitEmpty">아직 병원 기록이 없어요<br><small>처방전·영수증 사진도 함께 보관할 수 있어요</small></p>
+    </section>
+  </main>
+</div>
+
+<!-- ═════════ 약 복용 시트 ═════════ -->
+<div class="overlay" id="medWrap" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="medTitle">
+    <div class="sheet-head">
+      <button type="button" class="sheet-text" id="medClose">닫기</button>
+      <p class="sheet-title" id="medTitle">약 복용 기록</p>
+      <button type="button" class="sheet-text strong" id="medSave">저장</button>
+    </div>
+    <div class="sheet-body">
+
+      <div class="field">
+        <span class="field-label">기록자</span>
+        <div class="who-seg" id="medWho" role="group" aria-label="기록자">
+          <button type="button" class="who-btn on" data-who="mom">👩 엄마</button>
+          <button type="button" class="who-btn" data-who="dad">👨 아빠</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="medName">약 이름</label>
+        <input class="input" id="medName" type="text" maxlength="30" autocomplete="off"
+               placeholder="예: 타이레놀 시럽" enterkeyhint="done">
+        <div class="chip-row" id="medNameQuick" aria-label="자주 쓰는 약"></div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">제형 · 형태</span>
+        <div class="shape-grid" id="medShape" role="group" aria-label="제형 선택"></div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="medDose">용량</label>
+        <div class="input-unit">
+          <input class="input" id="medDose" type="text" maxlength="12" autocomplete="off" placeholder="예: 5ml">
+          <span class="unit">ml · 포 · 정</span>
+        </div>
+        <div class="chip-row" id="medDoseQuick" aria-label="용량 빠른 입력"></div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="medAt">복용 시간</label>
+        <div class="input-unit">
+          <input class="input" id="medAt" type="datetime-local">
+          <button type="button" class="mini-btn" id="medNow">지금</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="medTemp">체온 <span class="aside">선택 · °C</span></label>
+        <div class="input-unit">
+          <input class="input" id="medTemp" type="number" inputmode="decimal" step="0.1" min="34" max="43" placeholder="38.2">
+          <span class="unit">°C</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">증상 <span class="aside">여러 개 고를 수 있어요</span></span>
+        <div class="chip-row" id="medSymChips" role="group" aria-label="증상"></div>
+        <div class="input-unit mt8">
+          <input class="input" id="medSymInput" type="text" maxlength="12" autocomplete="off" placeholder="직접 입력 (예: 인후통)">
+          <button type="button" class="mini-btn" id="medSymAdd">추가</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="medCost">약국 비용 <span class="aside">선택 · 원</span></label>
+        <div class="input-unit">
+          <input class="input" id="medCost" type="number" inputmode="numeric" step="10" min="0" placeholder="3500">
+          <span class="unit">원</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">약국 영수증 <span class="aside">선택 · 최대 2장</span></span>
+        <div class="photo-grid" id="medPhotos"></div>
+        <input type="file" id="medPhotoFile" accept="image/*" multiple hidden>
+        <p class="field-hint">사진은 자동으로 줄여서 저장돼요</p>
+      </div>
+
+      <button type="button" class="btn-ghost danger wide" id="medDelete" hidden>이 기록 삭제</button>
+      <p class="sheet-foot-note">먹인 약과 시간을 남겨 두면 다음 복용 시간을 놓치지 않아요</p>
+    </div>
+  </div>
+</div>
+
+<!-- ═════════ 병원 기록 시트 ═════════ -->
+<div class="overlay" id="visitWrap" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="visitTitle">
+    <div class="sheet-head">
+      <button type="button" class="sheet-text" id="visitClose">닫기</button>
+      <p class="sheet-title" id="visitTitle">병원 기록</p>
+      <button type="button" class="sheet-text strong" id="visitSave">저장</button>
+    </div>
+    <div class="sheet-body">
+
+      <div class="field">
+        <span class="field-label">기록자</span>
+        <div class="who-seg" id="visitWho" role="group" aria-label="기록자">
+          <button type="button" class="who-btn on" data-who="mom">👩 엄마</button>
+          <button type="button" class="who-btn" data-who="dad">👨 아빠</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="visitHospital">병원명</label>
+        <input class="input" id="visitHospital" type="text" maxlength="30" autocomplete="off" placeholder="예: 튼튼소아과">
+        <div class="chip-row" id="visitHospitalQuick" aria-label="최근 병원"></div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="visitDoctor">담당 선생님 <span class="aside">선택</span></label>
+        <input class="input" id="visitDoctor" type="text" maxlength="20" autocomplete="off" placeholder="예: 김선생님">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="visitAt">방문 날짜 · 시간</label>
+        <div class="input-unit">
+          <input class="input" id="visitAt" type="datetime-local">
+          <button type="button" class="mini-btn" id="visitNow">지금</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="visitNote">증상 · 진료 내용</label>
+        <textarea class="input" id="visitNote" rows="4" maxlength="300" placeholder="예: 밤에 열 38.5, 기침 심함 · 중이염 진단"></textarea>
+      </div>
+
+      <div class="field">
+        <span class="field-label">사진 <span class="aside">처방전 · 영수증 · 최대 3장</span></span>
+        <div class="photo-grid" id="visitPhotos"></div>
+        <div class="photo-actions">
+          <button type="button" class="mini-btn" id="visitRxAdd">＋ 처방전</button>
+          <button type="button" class="mini-btn" id="visitReceiptAdd">＋ 영수증</button>
+        </div>
+        <input type="file" id="visitPhotoFile" accept="image/*" multiple hidden>
+        <p class="field-hint">사진을 누르면 흰 바탕으로 크게 볼 수 있어요</p>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="visitCost">병원 비용 <span class="aside">선택 · 원</span></label>
+        <div class="input-unit">
+          <input class="input" id="visitCost" type="number" inputmode="numeric" step="10" min="0" placeholder="12000">
+          <span class="unit">원</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="visitNext">다음 예약일 <span class="aside">선택</span></label>
+        <input class="input" id="visitNext" type="date">
+      </div>
+
+      <button type="button" class="btn-ghost danger wide" id="visitDelete" hidden>이 기록 삭제</button>
+      <p class="sheet-foot-note">처방전과 영수증을 모아 두면 다음 진료 때 그대로 보여 줄 수 있어요</p>
+    </div>
+  </div>
+</div>
+
+<!-- ═════════ 설정 시트 ═════════ -->
+<div class="overlay" id="setWrap" hidden>
+  <div class="sheet sheet-small" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <div class="sheet-head">
+      <button type="button" class="sheet-text" id="setClose">닫기</button>
+      <p class="sheet-title" id="setTitle">설정</p>
+      <span class="sheet-text ghosted">닫기</span>
+    </div>
+    <div class="sheet-body">
+      <h3 class="sec-title">🔗 부부 공유</h3>
+      <p class="link-status" id="linkStatus" data-mode="local">부부 공유 꺼짐 · 이 기기에만 저장돼요</p>
+      <p class="field-hint">방 코드를 정하면 엄마·아빠가 같은 기록을 실시간으로 봐요. 코드를 아는 사람만 볼 수 있으니 가족에게만 알려 주세요. 켜지 않아도 기록은 이 기기에 잘 저장돼요.</p>
+      <label class="field-label mt16" for="roomInput">방 코드</label>
+      <div class="input-unit">
+        <input class="input" id="roomInput" type="text" maxlength="12" autocomplete="off" placeholder="예: 우리아기">
+        <button type="button" class="mini-btn" id="roomNew">새로 만들기</button>
+      </div>
+      <button type="button" class="btn-primary wide mt12" id="linkSave">부부 공유 켜기</button>
+      <button type="button" class="btn-ghost wide mt8" id="linkInvite" hidden>초대 링크 복사</button>
+      <button type="button" class="btn-ghost wide mt8" id="linkLeave" hidden>공유 끄기</button>
+      <p class="field-hint" id="roomNote">수유·뿡뿡이 기록과 같은 저장소를 쓰지만, 이 앱의 기록은 <b>baby_med_rooms</b>에 따로 보관돼요.</p>
+
+      <h3 class="sec-title mt28">🗂 데이터</h3>
+      <p class="field-hint">기록을 JSON 파일로 내려받아 두면 폰을 바꾸거나 기록이 지워져도 되살릴 수 있어요.</p>
+      <div class="btn-row mt12">
+        <button type="button" class="btn-ghost" id="backupBtn">백업 내려받기</button>
+        <button type="button" class="btn-ghost" id="restoreBtn">백업 불러오기</button>
+      </div>
+      <input type="file" id="restoreInput" accept="application/json,.json" hidden>
+      <p class="sheet-foot-note" id="appNote">우리 아기 약·병원 v1</p>
+    </div>
+  </div>
+</div>
+
+<!-- ═════════ 사진 크게 보기 ═════════ -->
+<div class="viewer" id="photoViewer" hidden>
+  <div class="viewer-head">
+    <button type="button" class="viewer-close" id="viewerClose">닫기</button>
+    <p class="viewer-title" id="viewerCap">사진</p>
+    <span class="viewer-ghost">닫기</span>
+  </div>
+  <div class="viewer-body">
+    <img id="viewerImg" alt="사진 크게 보기">
+  </div>
+</div>
+
+<!-- ═════════ 확인 대화상자 ═════════ -->
+<div class="overlay center" id="confirmWrap" hidden>
+  <div class="confirm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <p class="confirm-title" id="confirmTitle">불러올까요?</p>
+    <p class="confirm-desc" id="confirmDesc"></p>
+    <div class="confirm-actions">
+      <button type="button" class="btn-ghost" id="confirmCancel">취소</button>
+      <button type="button" class="btn-primary" id="confirmOk">불러오기</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="./app.js?v=1"></script>
+</body>
+</html>

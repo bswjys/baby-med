@@ -1,0 +1,20 @@
+{
+  "name": "우리 아기 약·병원 · 복약·병원 기록 노트",
+  "short_name": "아기 약·병원",
+  "description": "아기 약 복용과 병원 방문을 엄마·아빠가 함께 기록하는 노트",
+  "id": "/baby-med/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F4F6",
+  "theme_color": "#F2F4F6",
+  "lang": "ko",
+  "dir": "ltr",
+  "categories": ["health", "lifestyle", "medical"],
+  "icons": [
+    { "src": "./icon-180.png", "sizes": "180x180", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

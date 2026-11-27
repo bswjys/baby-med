@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="우리 아기 약·병원">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4E96FF"/>
+      <stop offset="1" stop-color="#1A60D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="430" cy="148" r="130" fill="#ffffff" opacity=".1"/>
+  <circle cx="40" cy="482" r="110" fill="#ffffff" opacity=".07"/>
+  <rect x="170" y="196" width="172" height="228" rx="44" fill="#ffffff"/>
+  <rect x="198" y="132" width="116" height="72" rx="22" fill="#E9F2FF"/>
+  <rect x="212" y="166" width="88" height="40" rx="10" fill="#ffffff"/>
+  <rect x="192" y="262" width="128" height="122" rx="22" fill="#FF7A9E"/>
+  <rect x="241" y="289" width="30" height="68" rx="6" fill="#ffffff"/>
+  <rect x="222" y="308" width="68" height="30" rx="6" fill="#ffffff"/>
+  <g transform="translate(330 372) rotate(-28)">
+    <rect x="0" y="0" width="118" height="60" rx="30" fill="#ffffff"/>
+    <path d="M59 0h29a30 30 0 0 1 0 60H59z" fill="#FFCDDB"/>
+  </g>
+</svg>
