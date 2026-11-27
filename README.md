@@ -55,7 +55,7 @@
 # 로컬 실행
 python3 -m http.server 8000
 
-# 자동 검증 (Playwright + Chromium) — 221개 항목
+# 자동 검증 (Playwright + Chromium) — 223개 항목
 LD_LIBRARY_PATH=/workspace/.browserlibs/lib python3 test_app.py
 ```
 

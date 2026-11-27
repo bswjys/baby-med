@@ -684,15 +684,19 @@ async def run():
             await page_c.fill("#medName", "아빠표 해열제")
             await page_c.click("#medShape .shape[data-form='syrup']")
             await page_c.fill("#medDose", "5ml")
+            await page_c.set_input_files("#medPhotoFile", fixtures["receipt"])
+            await page_c.wait_for_timeout(1200)
             await page_c.click("#medWho .who-btn[data-who='dad']")
             await page_c.click("#medSave")
-            await page_c.wait_for_timeout(2000)
+            await page_c.wait_for_timeout(2500)
 
             remote = http_json("GET", room_url)
             remote_records = list(((remote or {}).get("records") or {}).values())
             sent = [r for r in remote_records if r.get("name") == "아빠표 해열제"]
             check("서버에 약 기록 저장", len(sent) == 1, str(remote_records)[:200])
             check("서버 기록자 아빠", bool(sent) and sent[0].get("who") == "dad", str(sent)[:160])
+            check("서버에 사진까지 공유", bool(sent) and len(sent[0].get("photos") or []) == 1,
+                  str([p.get("kind") for p in (sent[0].get("photos") or [])]) if sent else "")
             check("서버 기록 경로", "baby_med_rooms" in room_url)
 
             ctx_d, page_d = await new_page(browser, who="mom", label="shared")
@@ -708,6 +712,8 @@ async def run():
                 check("초대 링크 자동 연결", (await page_d.evaluate("window.__babymed.share.room")) == room)
                 check("아빠 기록이 엄마 기기에", await page_d.locator("#medList .badge[data-who='dad']").count() == 1)
                 check("동기화된 약 이름", "아빠표 해열제" in (await page_d.inner_text("#medList")))
+                check("동기화된 사진 썸네일", await page_d.locator("#medList .card-item .item-thumbs img").count() >= 1,
+                      str(await page_d.locator("#medList .item-thumbs img").count()))
 
                 # 엄마가 같은 방에 기록 → 첫 기기에도 도착
                 await page_d.click("#addMedBtn")
