@@ -4,10 +4,10 @@
     LD_LIBRARY_PATH=/workspace/.browserlibs/lib python3 test_app.py
 
 검증 항목
-  · PWA(manifest · sw baby-med-v1 · 꽉 찬 사각형 아이콘 180/192/512 · viewport 고정)
+  · PWA(manifest · sw baby-med-v2 · 꽉 찬 사각형 아이콘 180/192/512 · viewport 고정)
   · 💊 약 복용 / 🏥 병원 기록 탭 분리
   · 약 복용: 마지막 복용 경과 시간 · 오늘 복용 횟수 · 이번 달 약국비
-  · 약 입력: 약 이름 빠른 칩 · 제형 6종 · 용량 빠른 단위 · 복용 시간 기본 지금 · 체온
+  · 약 입력: 약 이름 빠른 칩 · 제형 6종 · 용량 단위(ml/정/포) + 0.5 휠 다이얼 · 복용 시간 기본 지금 · 체온
              · 증상 빠른 칩 + 직접 입력 · 약국 비용 · 영수증 사진(최대 2장, 압축) · 기록자
   · 병원 입력: 병원명 최근 칩 · 담당 선생님 · 방문 일시 · 진료 내용 · 처방전/영수증 사진(최대 3장)
              · 병원 비용 · 다음 예약일 · 기록자
@@ -17,7 +17,7 @@
   · 부부 실시간 공유(Firebase /baby_med_rooms) 실제 쓰기/읽기/동기화
   · 오프라인(서비스워커 캐시) 로드 + 로컬 저장
   · 390/1280 가로 넘침 0 · 시트 열림 중 화면 고정 · input font-size >= 16px · 콘솔 오류 0
-  · 스크린샷 downloads/baby_med/01_med_390.png · 02_hospital_390.png · 03_add_390.png
+  · 스크린샷 downloads/baby_med/01_med_390.png · 02_hospital_390.png · 03_add_390.png · 05_v2_dose_dial_390.png
 """
 import asyncio
 import base64
@@ -280,6 +280,33 @@ async def overflow(page):
     return await page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
 
 
+# ───────── 용량 다이얼 도움말 ─────────
+async def dial_state(page):
+    return await page.evaluate("window.__babymed.dial()")
+
+
+async def dial_center(page):
+    return await page.evaluate("""(() => { const r = document.getElementById('medDoseScroll').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()""")
+
+
+async def dial_align(page):
+    """중앙 선택 바와 실제 선택된 항목의 세로 중심 차이(px)"""
+    return await page.evaluate("""(() => {
+        const band = document.querySelector('#medDoseDial .dial-band').getBoundingClientRect();
+        const on = document.querySelector('#medDoseScroll .dial-item.on').getBoundingClientRect();
+        return Math.abs((band.top + band.bottom) / 2 - (on.top + on.bottom) / 2); })()""")
+
+
+async def show_dose_field(page, sheet="#medWrap"):
+    """용량 칸이 시트 위쪽에 오도록 시트 본문만 스크롤"""
+    await page.evaluate("""(sheet) => {
+        const b = document.querySelector(sheet + ' .sheet-body');
+        const f = document.getElementById('medDose').closest('.field');
+        b.scrollTop += f.getBoundingClientRect().top - b.getBoundingClientRect().top - 12; }""", sheet)
+    await page.wait_for_timeout(280)
+
+
 async def run():
     os.makedirs(SHOTS, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="babymed_")
@@ -334,8 +361,11 @@ async def run():
         check("manifest 아이콘 크기", sizes == ["180x180", "192x192", "512x512"], str(sizes))
 
         sw = await page.evaluate("fetch('./sw.js').then(r => r.text())")
-        check("sw 캐시 이름 baby-med-v1", "baby-med-v1" in sw)
+        check("sw 캐시 이름 baby-med-v2", "baby-med-v2" in sw)
         check("sw 프리캐시에 앱 자원", "./index.html" in sw and "./app.js" in sw and "./icon-192.png" in sw)
+        html = await page.evaluate("fetch('./index.html').then(r => r.text())")
+        check("index 캐시 쿼리 v=2", "styles.css?v=2" in html and "app.js?v=2" in html,
+              "styles.css?v=2" in html and "app.js?v=2" in html)
 
         for asset in ["index.html", "styles.css", "app.js", "manifest.webmanifest", "sw.js",
                       "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"]:
@@ -396,9 +426,70 @@ async def run():
         await page.click("#medShape .shape[data-form='pill']")
         check("제형 선택 변경", "on" in (await page.get_attribute("#medShape .shape[data-form='pill']", "class")))
 
-        check("용량 빠른 단위 6개", await page.locator("#medDoseQuick .chip").count() == 6)
-        await page.click("#medDoseQuick .chip[data-dose='5ml']")
-        check("용량 빠른 입력", (await page.input_value("#medDose")) == "5ml")
+        check("용량 빠른 칩 자리 사라짐", await page.locator("#medDoseQuick").count() == 0)
+        check("옛 용량 칩(2.5ml·5ml·반 정 …) 없음", await page.locator("[data-dose]").count() == 0)
+        check("용량 단위 칩 3개만", await page.locator("#medDoseUnits .unit-chip").count() == 3,
+              str(await page.locator("#medDoseUnits .unit-chip").count()))
+        unit_labels = await page.eval_on_selector_all("#medDoseUnits .unit-chip", "els => els.map(e => e.textContent.trim())")
+        check("단위 = ml · 정 · 포", unit_labels == ["ml", "정", "포"], str(unit_labels))
+
+        dial = await dial_state(page)
+        check("알약 고르면 정 다이얼 추천", dial["unit"] == "tab" and dial["hidden"] is False, str(dial))
+        check("정 다이얼 20칸(0.5~10정 · 0.5 간격)", dial["count"] == 20 and dial["step"] == 0.5, str(dial))
+        await page.click("#medDoseUnits .unit-chip[data-unit='ml']")
+        await page.wait_for_timeout(500)
+        dial = await dial_state(page)
+        check("ml 누르면 ml 다이얼 열림", dial["unit"] == "ml" and dial["hidden"] is False, str(dial))
+        check("ml 다이얼 60칸(0.5~30ml · 0.5 간격)", dial["count"] == 60, str(dial))
+        check("ml 기본 5ml 선택", dial["label"] == "5ml", str(dial))
+        check("ml 칩 활성 표시", "on" in (await page.get_attribute("#medDoseUnits .unit-chip[data-unit='ml']", "class")))
+        check("다이얼 선택 → 용량 입력칸", (await page.input_value("#medDose")) == "5ml")
+        check("다이얼 중앙 정렬", (await dial_align(page)) < 1.5, str(await dial_align(page)))
+
+        await show_dose_field(page)
+        before = (await dial_state(page))["index"]
+        dc = await dial_center(page)
+        await page.mouse.move(dc["x"], dc["y"])
+        await page.mouse.wheel(0, 120)
+        await page.wait_for_timeout(800)
+        after = await dial_state(page)
+        check("다이얼 스크롤됨", after["index"] > before, f"{before} → {after['index']}")
+        check("스크롤한 값 = 중앙 항목", (await page.input_value("#medDose")) == after["label"],
+              f"{(await page.input_value('#medDose'))} / {after['label']}")
+        check("0.5 단위로만 움직임", abs(after["value"] * 2 - round(after["value"] * 2)) < 1e-9, str(after))
+        check("다이얼 중앙 정렬(스크롤 후)", (await dial_align(page)) < 1.5, str(await dial_align(page)))
+
+        tick_idx = after["index"] + 1
+        await page.click(f"#medDoseScroll .dial-item[data-idx='{tick_idx}']")
+        await page.wait_for_timeout(700)
+        tick = await dial_state(page)
+        check("항목 탭 → 다이얼 이동", tick["index"] == tick_idx, f"{tick_idx} / {tick['index']}")
+        check("항목 탭 → 용량 즉시 반영", (await page.input_value("#medDose")) == tick["label"],
+              f"{(await page.input_value('#medDose'))} / {tick['label']}")
+
+        await page.fill("#medDose", "1.5정")
+        await page.wait_for_timeout(300)
+        dial = await dial_state(page)
+        check("‘1.5정’ 직접 입력 → 정 단위로 전환", dial["unit"] == "tab" and dial["label"] == "1.5정", str(dial))
+        check("직접 입력한 값은 그대로", (await page.input_value("#medDose")) == "1.5정")
+        await page.fill("#medDose", "반 정")
+        await page.wait_for_timeout(300)
+        dial = await dial_state(page)
+        check("‘반 정’ → 0.5정으로 맞춤", dial["unit"] == "tab" and dial["value"] == 0.5, str(dial))
+        await page.fill("#medDose", "1포")
+        await page.wait_for_timeout(300)
+        dial = await dial_state(page)
+        check("‘1포’ → 포 단위로 전환", dial["unit"] == "pack" and dial["label"] == "1포", str(dial))
+        check("포 다이얼 20칸(0.5~10포)", dial["count"] == 20, str(dial))
+        await page.fill("#medDose", "1방울")
+        await page.wait_for_timeout(300)
+        check("자유 입력(1방울) 그대로 유지", (await page.input_value("#medDose")) == "1방울")
+        check("자유 입력 안내 문구", "그대로 저장" in (await page.inner_text("#medDoseHint")),
+              await page.inner_text("#medDoseHint"))
+        await page.click("#medDoseUnits .unit-chip[data-unit='ml']")
+        await page.wait_for_timeout(600)
+        check("ml 다시 누르면 5ml", (await page.input_value("#medDose")) == "5ml",
+              await page.input_value("#medDose"))
 
         at_val = await page.input_value("#medAt")
         now_guess = datetime.now().strftime("%Y-%m-%dT%H:%M")
@@ -474,6 +565,9 @@ async def run():
         check("이름 불러옴", (await page.input_value("#medName")) == "타이레놀 시럽")
         check("제형 불러옴", "on" in (await page.get_attribute("#medShape .shape[data-form='pill']", "class")))
         check("용량 불러옴", (await page.input_value("#medDose")) == "5ml")
+        dial = await dial_state(page)
+        check("수정: 용량 단위·다이얼 복원", dial["unit"] == "ml" and dial["label"] == "5ml", str(dial))
+        check("수정: ml 칩 활성", "on" in (await page.get_attribute("#medDoseUnits .unit-chip[data-unit='ml']", "class")))
         check("체온 불러옴", (await page.input_value("#medTemp")) == "38.4")
         check("증상 불러옴", "on" in (await page.get_attribute("#medSymChips .chip[data-sym='인후통']", "class")))
         check("사진 불러옴", await page.locator("#medPhotos .photo").count() == 2)
@@ -502,6 +596,35 @@ async def run():
         check("수정 반영", "37.8°C" in (await page.inner_text("#medList .card-item")))
         check("수정해도 1건", await page.locator("#medList .card-item").count() == 1)
         check("이번 달 약국비 유지", (await page.inner_text("#medMonthCost")) == "3,500")
+
+        # ═════════ 4b. 0.5 단위 저장 · 복원 ═════════
+        print("\n[4b] 용량 1.5정 저장 → 다시 열면 그대로 복원")
+        await page.click("#medList .card-item")
+        await page.wait_for_timeout(450)
+        await page.click("#medDoseUnits .unit-chip[data-unit='tab']")
+        await page.wait_for_timeout(500)
+        await show_dose_field(page)
+        await page.click("#medDoseScroll .dial-item[data-value='1.5']")
+        await page.wait_for_timeout(700)
+        check("정 다이얼에서 1.5정 선택", (await page.input_value("#medDose")) == "1.5정",
+              await page.input_value("#medDose"))
+        await page.click("#medSave")
+        await page.wait_for_timeout(600)
+        check("1.5정 저장됨", "1.5정" in (await page.inner_text("#medList .card-item")),
+              (await page.inner_text("#medList .card-item"))[:80])
+
+        await page.click("#medList .card-item")
+        await page.wait_for_timeout(450)
+        dial = await dial_state(page)
+        check("다시 열면 정 단위 복원", dial["unit"] == "tab" and dial["label"] == "1.5정" and dial["index"] == 2, str(dial))
+        check("정 칩 활성 복원", "on" in (await page.get_attribute("#medDoseUnits .unit-chip[data-unit='tab']", "class")))
+        await page.click("#medDoseUnits .unit-chip[data-unit='ml']")
+        await page.wait_for_timeout(600)
+        check("ml로 되돌리면 5ml", (await page.input_value("#medDose")) == "5ml",
+              await page.input_value("#medDose"))
+        await page.click("#medSave")
+        await page.wait_for_timeout(600)
+        check("5ml로 복귀 저장", "5ml" in (await page.inner_text("#medList .card-item")))
 
         # ═════════ 5. 병원 기록 입력 ═════════
         print("\n[5] 병원 기록 — 병원명·선생님·진료내용·처방전/영수증·비용·다음 예약")
@@ -603,6 +726,16 @@ async def run():
         await page_s.wait_for_timeout(300)
         check("병원 목록 2건", await page_s.locator("#visitList .card-item").count() == 2)
         check("아빠 기록 배지", await page_s.locator("#visitList .badge[data-who='dad']").count() == 1)
+
+        # 저장된 ‘1포’ 기록 → 포 단위 다이얼 복원
+        await page_s.evaluate("window.__babymed.openMed('seedmed2')")
+        await page_s.wait_for_timeout(500)
+        dial = await dial_state(page_s)
+        check("저장된 ‘1포’ → 포 다이얼 복원", dial["unit"] == "pack" and dial["label"] == "1포", str(dial))
+        check("포 칩 활성 복원",
+              "on" in (await page_s.get_attribute("#medDoseUnits .unit-chip[data-unit='pack']", "class")))
+        await page_s.click("#medClose")
+        await page_s.wait_for_timeout(300)
 
         # ═════════ 7. JSON 백업 / 복원 ═════════
         print("\n[7] JSON 백업 · 복원")
@@ -758,8 +891,8 @@ async def run():
                 await page_o.wait_for_function("document.documentElement.dataset.ready === '1'")
                 await page_o.wait_for_function("!!navigator.serviceWorker.controller", timeout=8000)
             cached = await page_o.evaluate(
-                "caches.open('baby-med-v1').then(c => c.match('./index.html')).then(m => !!m)")
-            check("sw 캐시 baby-med-v1 채워짐", cached)
+                "caches.open('baby-med-v2').then(c => c.match('./index.html')).then(m => !!m)")
+            check("sw 캐시 baby-med-v2 채워짐", cached)
             check("sw 페이지 제어", await page_o.evaluate("!!navigator.serviceWorker.controller"))
 
             await ctx_o.set_offline(True)
@@ -812,6 +945,30 @@ async def run():
             check(f"{w} 시트가 화면에 고정", rect0 and rect1 and abs(rect0["top"] - rect1["top"]) < 1,
                   f"{rect0} → {rect1}")
             check(f"{w} 시트가 화면 안", rect1["top"] >= -1 and rect1["bottom"] <= h + 1, str(rect1))
+
+            # 용량 다이얼을 열어도 레이아웃·스크롤이 그대로
+            await show_dose_field(page_l)
+            await page_l.click("#medDoseUnits .unit-chip[data-unit='ml']")
+            await page_l.wait_for_timeout(500)
+            check(f"{w} 다이얼 열림", await page_l.is_visible("#medDoseDial"))
+            check(f"{w} 다이얼 열어도 가로 넘침 0", (await overflow(page_l)) <= 1, str(await overflow(page_l)))
+            dsize = await page_l.evaluate("""(() => { const s = document.getElementById('medDoseScroll');
+                return { over: s.scrollWidth - s.clientWidth, w: s.clientWidth,
+                         sheet: document.querySelector('#medWrap .sheet').clientWidth }; })()""")
+            check(f"{w} 다이얼 안쪽 넘침 0", dsize["over"] <= 1, str(dsize))
+            check(f"{w} 다이얼이 시트 폭 안", 0 < dsize["w"] < dsize["sheet"], str(dsize))
+            check(f"{w} 다이얼 중앙 정렬", (await dial_align(page_l)) < 1.5, str(await dial_align(page_l)))
+            body_before = await page_l.evaluate("document.querySelector('#medWrap .sheet-body').scrollTop")
+            dc = await dial_center(page_l)
+            await page_l.mouse.move(dc["x"], dc["y"])
+            await page_l.mouse.wheel(0, 110)
+            await page_l.wait_for_timeout(800)
+            body_after = await page_l.evaluate("document.querySelector('#medWrap .sheet-body').scrollTop")
+            check(f"{w} 다이얼 돌려도 시트 본문은 고정", abs(body_after - body_before) <= 2, f"{body_before} → {body_after}")
+            check(f"{w} 다이얼 돌려도 배경 스크롤 0", (await page_l.evaluate("window.scrollY")) == 0,
+                  str(await page_l.evaluate("window.scrollY")))
+            check(f"{w} 다이얼 돌린 값 반영", (await page_l.input_value("#medDose")).endswith("ml"),
+                  await page_l.input_value("#medDose"))
             small = await page_l.evaluate("""Array.from(document.querySelectorAll('input,textarea,select'))
                 .filter(el => el.getClientRects().length)
                 .map(el => ({ id: el.id || el.type, size: parseFloat(getComputedStyle(el).fontSize) }))
@@ -883,6 +1040,19 @@ async def run():
         await page_p.wait_for_timeout(350)
         await page_p.screenshot(path=os.path.join(SHOTS, "03_add_390.png"), full_page=False)
         check("03_add_390.png", os.path.getsize(os.path.join(SHOTS, "03_add_390.png")) > 20000)
+
+        # 05 — 용량 다이얼 (v2)
+        await show_dose_field(page_p)
+        await page_p.click("#medDoseUnits .unit-chip[data-unit='ml']")
+        await page_p.wait_for_timeout(500)
+        await show_dose_field(page_p)
+        await page_p.click("#medDoseScroll .dial-item[data-value='7.5']")
+        await page_p.wait_for_timeout(700)
+        await show_dose_field(page_p)
+        check("다이얼 선택 7.5ml", (await page_p.input_value("#medDose")) == "7.5ml",
+              await page_p.input_value("#medDose"))
+        await page_p.screenshot(path=os.path.join(SHOTS, "05_v2_dose_dial_390.png"), full_page=False)
+        check("05_v2_dose_dial_390.png", os.path.getsize(os.path.join(SHOTS, "05_v2_dose_dial_390.png")) > 20000)
         await page_p.click("#medClose")
         await ctx_p.close()
         await browser.close()

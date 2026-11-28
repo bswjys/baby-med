@@ -6,7 +6,7 @@
   'use strict';
 
   /* ───────── 기본값 ───────── */
-  const VERSION = '1';
+  const VERSION = '2';
   const STORE_KEY = 'babymed.v1';
   const WHO_KEY = 'babymed.who.v1';
   const SHARE_KEY = 'babymed.share.v1';
@@ -31,7 +31,16 @@
   const SYMPTOMS = ['열', '기침', '콧물', '가래', '설사', '구토', '발진', '인후통', '복통', '식욕부진'];
 
   const MED_QUICK = ['타이레놀 시럽', '부루펜 시럽', '해열제', '항생제', '유산균', '코푸 시럽', '기침·가래약', '알레르기약'];
-  const DOSE_QUICK = ['2.5ml', '5ml', '7.5ml', '1포', '1정', '반 정'];
+
+  /* 용량 — 단위 3개(ml · 정 · 포) + 0.5 단위 휠 다이얼 */
+  const DOSE_STEP = 0.5;
+  const DOSE_UNITS = [
+    { id: 'ml', label: 'ml', suffix: 'ml', min: 0.5, max: 30, def: 5 },
+    { id: 'tab', label: '정', suffix: '정', min: 0.5, max: 10, def: 1 },
+    { id: 'pack', label: '포', suffix: '포', min: 0.5, max: 10, def: 1 },
+  ];
+  const DOSE_UNIT_MAP = Object.fromEntries(DOSE_UNITS.map((u) => [u.id, u]));
+  const FORM_UNIT = { syrup: 'ml', powder: 'pack', pill: 'tab' };
 
   const WHO = { mom: '엄마', dad: '아빠' };
   const MAX_PHOTOS = { med: 2, visit: 3 };
@@ -138,6 +147,14 @@
   let lockY = 0;
   let confirmResolver = null;
   let restoreBusy = false;
+
+  /* 용량 다이얼 상태 */
+  let dialUnit = null;
+  let dialItems = [];
+  let dialIndex = -1;
+  let dialAuto = false;
+  let dialTimer = null;
+  let dialWriteTimer = null;
 
   const share = { url: DEFAULT_FIREBASE_URL, room: '', linked: false };
   const net = { mode: 'local', es: null, pollTimer: null, fails: 0, synced: false, dirty: new Set(), flushing: false };
@@ -579,9 +596,173 @@
     $('medNameQuick').innerHTML = MED_QUICK.map((n) => `<button type="button" class="chip${n === val ? ' on' : ''}" data-name="${esc(n)}">${esc(n)}</button>`).join('');
   }
 
-  function renderDoseQuick() {
-    const val = $('medDose').value.trim();
-    $('medDoseQuick').innerHTML = DOSE_QUICK.map((d) => `<button type="button" class="chip${d === val ? ' on' : ''}" data-dose="${esc(d)}">${esc(d)}</button>`).join('');
+  /* ───────── 용량 · 단위 + 0.5 다이얼 ───────── */
+  const doseNum = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10));
+  function doseLabel(unit, value) {
+    const c = DOSE_UNIT_MAP[unit];
+    return `${doseNum(value)}${c ? c.suffix : ''}`;
+  }
+
+  const DOSE_ITEMS = {};
+  function doseItems(unit) {
+    if (!DOSE_ITEMS[unit]) {
+      const c = DOSE_UNIT_MAP[unit];
+      const out = [];
+      for (let v = c.min; v <= c.max + 1e-9; v += DOSE_STEP) {
+        const value = Math.round(v * 10) / 10;
+        out.push({ value, label: doseLabel(unit, value), sub: unit === 'tab' && value === 0.5 ? '반 정' : '' });
+      }
+      DOSE_ITEMS[unit] = out;
+    }
+    return DOSE_ITEMS[unit];
+  }
+
+  /* ‘5ml’ ‘2.5 정’ ‘1포’ ‘반 정’ ‘1.5정’처럼 적힌 값을 단위·숫자로 나누고, 모르는 글은 그대로 둔다 */
+  function parseDose(raw) {
+    const text = String(raw == null ? '' : raw).trim();
+    const key = text.replace(/\s+/g, '');
+    if (!key) return { unit: null, value: null, raw: text };
+    const unitOf = { '정': 'tab', '알': 'tab', '포': 'pack', 'ml': 'ml' };
+    let m = key.match(/^반(정|알|포|ml)?$/i);
+    if (m) return { unit: m[1] ? unitOf[m[1].toLowerCase()] || null : null, value: 0.5, raw: text };
+    m = key.match(/^(\d+(?:[.,]\d+)?)(정|알|포|ml)$/i);
+    if (m) {
+      const n = Number(m[1].replace(',', '.'));
+      return { unit: unitOf[m[2].toLowerCase()] || null, value: Number.isFinite(n) ? n : null, raw: text };
+    }
+    return { unit: null, value: null, raw: text };
+  }
+
+  function indexOfDose(unit, value) {
+    const c = DOSE_UNIT_MAP[unit];
+    if (!c || value == null) return 0;
+    const n = Math.round((value - c.min) / DOSE_STEP);
+    return Math.max(0, Math.min(doseItems(unit).length - 1, n));
+  }
+
+  const dialH = () => {
+    const el = $('medDoseScroll') && $('medDoseScroll').querySelector('.dial-item');
+    return (el && el.offsetHeight) || 36;
+  };
+
+  function renderDoseUnits() {
+    $('medDoseUnits').innerHTML = DOSE_UNITS.map((u) => `
+      <button type="button" class="unit-chip${dialUnit === u.id ? ' on' : ''}" data-unit="${u.id}"
+              aria-pressed="${dialUnit === u.id ? 'true' : 'false'}">${esc(u.label)}</button>`).join('');
+  }
+
+  function renderDoseHint() {
+    const hint = $('medDoseHint');
+    if (!hint) return;
+    const raw = $('medDose').value.trim();
+    const p = parseDose(raw);
+    if (!dialUnit) {
+      hint.textContent = raw ? `‘${raw}’ 그대로 저장돼요` : 'ml · 정 · 포 중에서 고르면 0.5 단위 다이얼이 열려요';
+      return;
+    }
+    if (!raw) { hint.textContent = '다이얼을 돌리거나 항목을 눌러 용량을 골라 주세요'; return; }
+    if (p.unit === dialUnit && p.value != null) { hint.textContent = '0.5 단위로 딱 맞춰 조절돼요 · 입력칸에 직접 써도 돼요'; return; }
+    hint.textContent = `‘${raw}’ 그대로 저장돼요 · 다이얼을 움직이면 그 값으로 바뀌어요`;
+  }
+
+  function paintDial(idx) {
+    dialIndex = idx;
+    $('medDoseScroll').querySelectorAll('.dial-item').forEach((el, i) => {
+      const on = i === idx;
+      if (el.classList.contains('on') === on) return;
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function buildDial() {
+    const scroll = $('medDoseScroll');
+    dialItems = doseItems(dialUnit);
+    scroll.innerHTML = '<div class="dial-pad" aria-hidden="true"></div>'
+      + dialItems.map((it, i) => `<button type="button" class="dial-item" role="option" data-idx="${i}" data-value="${it.value}" aria-selected="false">${esc(it.label)}${it.sub ? `<i>${esc(it.sub)}</i>` : ''}</button>`).join('')
+      + '<div class="dial-pad" aria-hidden="true"></div>';
+    dialIndex = -1;
+    $('medDoseDialUnit').textContent = DOSE_UNIT_MAP[dialUnit] ? DOSE_UNIT_MAP[dialUnit].label : dialUnit;
+  }
+
+  /* idx 위치를 중앙 선택 바에 맞춘다 (smooth=true 면 휠이 굴러가듯 이동) */
+  function placeDial(idx, smooth) {
+    const scroll = $('medDoseScroll');
+    if (!scroll || !dialItems.length) return;
+    const clamped = Math.max(0, Math.min(dialItems.length - 1, idx));
+    dialAuto = true;
+    clearTimeout(dialTimer);
+    scroll.scrollTo({ top: clamped * dialH(), behavior: smooth ? 'smooth' : 'auto' });
+    paintDial(clamped);
+    dialTimer = setTimeout(() => { dialAuto = false; }, smooth ? 420 : 90);
+  }
+
+  function writeDialValue(idx) {
+    const it = dialItems[idx];
+    if (!it) return;
+    const input = $('medDose');
+    const val = doseLabel(dialUnit, it.value);
+    if (input.value !== val) input.value = val;
+    renderDoseHint();
+  }
+
+  function showDoseDial(unit, value, opts) {
+    if (!DOSE_UNIT_MAP[unit]) return;
+    const o = opts || {};
+    const same = dialUnit === unit && dialItems.length === doseItems(unit).length;
+    dialUnit = unit;
+    if (draft) draft.doseUnit = unit;
+    renderDoseUnits();
+    $('medDoseDial').hidden = false;
+    if (!same) buildDial();
+    const idx = indexOfDose(unit, value == null ? DOSE_UNIT_MAP[unit].def : value);
+    placeDial(idx, !!o.smooth);
+    if (o.write) writeDialValue(idx);
+    renderDoseHint();
+  }
+
+  function hideDoseDial() {
+    dialUnit = null;
+    dialItems = [];
+    dialIndex = -1;
+    if (draft) draft.doseUnit = null;
+    const wrap = $('medDoseDial');
+    if (wrap) wrap.hidden = true;
+    renderDoseUnits();
+    renderDoseHint();
+  }
+
+  /* 입력칸에 직접 쓴 값이 다이얼과 어긋나면 다이얼 쪽을 맞춘다 (입력값은 절대 덮어쓰지 않음) */
+  function syncDoseFromInput() {
+    const p = parseDose($('medDose').value);
+    if (p.unit && p.value != null) {
+      if (p.unit !== dialUnit) showDoseDial(p.unit, p.value);
+      else {
+        const idx = indexOfDose(p.unit, p.value);
+        if (idx !== dialIndex) placeDial(idx, false);
+      }
+    }
+    renderDoseHint();
+  }
+
+  /* 시트를 연 직후 — 저장된 값이나 제형 추천 단위로 다이얼을 맞춘다 */
+  function initDoseUI(rec) {
+    const p = parseDose($('medDose').value);
+    dialUnit = null;
+    dialItems = [];
+    dialIndex = -1;
+    $('medDoseDial').hidden = true;
+    renderDoseUnits();
+    if (draft) {
+      draft.doseUnit = p.unit;
+      draft.unitTouched = !!rec || !!p.unit;   // 수정 모드에선 제형으로 단위를 덮어쓰지 않는다
+    }
+    if (p.unit && p.value != null) showDoseDial(p.unit, p.value);
+    else if (!rec) {
+      const u = FORM_UNIT[draft ? draft.form : 'syrup'];
+      if (u) showDoseDial(u, DOSE_UNIT_MAP[u].def);
+    }
+    renderDoseHint();
   }
 
   function renderShape() {
@@ -621,7 +802,6 @@
     $('medTemp').value = draft.temp;
     $('medCost').value = draft.cost;
     renderNameQuick();
-    renderDoseQuick();
     renderShape();
     renderSymChips();
     renderPhotos();
@@ -629,6 +809,7 @@
     $('medDelete').hidden = !rec;
     armDelete(false);
     openSheet('medWrap');
+    initDoseUI(rec);
     $('medWrap').querySelector('.sheet-body').scrollTop = 0;
   }
 
@@ -1225,14 +1406,41 @@
       if (!btn) return;
       draft.form = btn.dataset.form;
       renderShape();
+      /* 제형 추천 단위 — 사용자가 직접 고른 단위나 수정 모드에는 손대지 않는다 */
+      if (!draft.unitTouched) {
+        const unit = FORM_UNIT[draft.form];
+        if (unit) showDoseDial(unit, DOSE_UNIT_MAP[unit].def);
+        else hideDoseDial();
+      }
     });
-    $('medDose').addEventListener('input', renderDoseQuick);
-    $('medDoseQuick').addEventListener('click', (e) => {
-      const btn = e.target.closest('.chip');
+    $('medDose').addEventListener('input', () => {
+      if (draft) draft.unitTouched = true;
+      syncDoseFromInput();
+    });
+    $('medDoseUnits').addEventListener('click', (e) => {
+      const btn = e.target.closest('.unit-chip');
       if (!btn) return;
-      $('medDose').value = btn.dataset.dose;
-      renderDoseQuick();
-      $('medDose').focus();
+      const unit = btn.dataset.unit;
+      if (!DOSE_UNIT_MAP[unit]) return;
+      if (draft) draft.unitTouched = true;
+      const p = parseDose($('medDose').value);
+      if (p.unit === unit && p.value != null) showDoseDial(unit, p.value);
+      else showDoseDial(unit, DOSE_UNIT_MAP[unit].def, { write: true });
+    });
+    $('medDoseScroll').addEventListener('scroll', () => {
+      if (!dialItems.length) return;
+      const i = Math.max(0, Math.min(dialItems.length - 1, Math.round($('medDoseScroll').scrollTop / dialH())));
+      if (i !== dialIndex) paintDial(i);
+      if (dialAuto) return;
+      clearTimeout(dialWriteTimer);
+      dialWriteTimer = setTimeout(() => { if (!dialAuto) writeDialValue(dialIndex); }, 90);
+    }, { passive: true });
+    $('medDoseScroll').addEventListener('click', (e) => {
+      const it = e.target.closest('.dial-item');
+      if (!it) return;
+      const idx = Number(it.dataset.idx);
+      placeDial(idx, true);
+      writeDialValue(idx);
     });
     $('medNow').addEventListener('click', () => { $('medAt').value = toLocalInput(new Date()); });
     $('medSymChips').addEventListener('click', (e) => {
@@ -1376,7 +1584,8 @@
     load();
     $('medShape').innerHTML = '';
     renderNameQuick();
-    renderDoseQuick();
+    renderDoseUnits();
+    renderDoseHint();
     $('medSymChips').innerHTML = '';
     renderSummaries();
     renderList('med');
@@ -1424,6 +1633,16 @@
       elapsedText,
       openMed,
       openVisit,
+      parseDose,
+      dial: () => ({
+        hidden: $('medDoseDial').hidden,
+        unit: dialUnit,
+        index: dialIndex,
+        count: dialItems.length,
+        step: DOSE_STEP,
+        value: dialItems[dialIndex] ? dialItems[dialIndex].value : null,
+        label: dialItems[dialIndex] ? dialItems[dialIndex].label : null,
+      }),
       maxPhotos: { ...MAX_PHOTOS },
       photos: () => (draft ? draft.photos.map((p) => ({ kind: p.kind, len: p.src.length })) : []),
       photoSrcs: () => (draft ? draft.photos.map((p) => p.src) : []),

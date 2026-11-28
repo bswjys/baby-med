@@ -14,7 +14,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="아기 약·병원">
-<link rel="stylesheet" href="./styles.css?v=1">
+<link rel="stylesheet" href="./styles.css?v=2">
 </head>
 <body>
 
@@ -139,11 +139,16 @@
 
       <div class="field">
         <label class="field-label" for="medDose">용량</label>
-        <div class="input-unit">
-          <input class="input" id="medDose" type="text" maxlength="12" autocomplete="off" placeholder="예: 5ml">
-          <span class="unit">ml · 포 · 정</span>
+        <input class="input" id="medDose" type="text" maxlength="12" autocomplete="off" placeholder="예: 5ml">
+        <div class="unit-row" id="medDoseUnits" role="group" aria-label="용량 단위"></div>
+        <div class="dose-dial" id="medDoseDial" hidden>
+          <p class="dial-cap"><b id="medDoseDialUnit">ml</b><small>0.5 단위로 조절</small></p>
+          <div class="dial">
+            <span class="dial-band" aria-hidden="true"></span>
+            <div class="dial-scroll" id="medDoseScroll" role="listbox" aria-label="용량 다이얼"></div>
+          </div>
         </div>
-        <div class="chip-row" id="medDoseQuick" aria-label="용량 빠른 입력"></div>
+        <p class="field-hint" id="medDoseHint">0.5 단위 다이얼로 고르거나 직접 입력할 수 있어요</p>
       </div>
 
       <div class="field">
@@ -324,6 +329,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="./app.js?v=1"></script>
+<script src="./app.js?v=2"></script>
 </body>
 </html>
