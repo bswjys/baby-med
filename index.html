@@ -14,7 +14,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="아기 약·병원">
-<link rel="stylesheet" href="./styles.css?v=2">
+<link rel="stylesheet" href="./styles.css?v=3">
 </head>
 <body>
 
@@ -188,7 +188,7 @@
         <span class="field-label">약국 영수증 <span class="aside">선택 · 최대 2장</span></span>
         <div class="photo-grid" id="medPhotos"></div>
         <input type="file" id="medPhotoFile" accept="image/*" multiple hidden>
-        <p class="field-hint">사진은 자동으로 줄여서 저장돼요</p>
+        <p class="field-hint">고른 사진은 자를 곳을 정한 뒤 담겨요</p>
       </div>
 
       <button type="button" class="btn-ghost danger wide" id="medDelete" hidden>이 기록 삭제</button>
@@ -247,7 +247,7 @@
           <button type="button" class="mini-btn" id="visitReceiptAdd">＋ 영수증</button>
         </div>
         <input type="file" id="visitPhotoFile" accept="image/*" multiple hidden>
-        <p class="field-hint">사진을 누르면 흰 바탕으로 크게 볼 수 있어요</p>
+        <p class="field-hint">고른 사진은 자를 곳을 정한 뒤 담겨요 · 사진을 누르면 크게 볼 수 있어요</p>
       </div>
 
       <div class="field">
@@ -315,6 +315,46 @@
   </div>
 </div>
 
+<!-- ═════════ 사진 자르기 ═════════ -->
+<div class="crop" id="cropWrap" hidden>
+  <div class="crop-head">
+    <button type="button" class="crop-cancel" id="cropCancel">취소</button>
+    <p class="crop-title">사진 자르기 <span class="crop-count" id="cropCount"></span></p>
+    <span class="crop-head-gap" aria-hidden="true"></span>
+  </div>
+  <div class="crop-stage" id="cropStage">
+    <div class="crop-frame" id="cropFrame">
+      <canvas id="cropCanvas" aria-label="자를 사진"></canvas>
+      <div class="crop-clip">
+        <div class="crop-box" id="cropBox"><i class="crop-grid" aria-hidden="true"></i></div>
+      </div>
+      <div class="crop-handles" id="cropHandles">
+        <span class="crop-h" data-h="nw"></span>
+        <span class="crop-h" data-h="ne"></span>
+        <span class="crop-h" data-h="sw"></span>
+        <span class="crop-h" data-h="se"></span>
+      </div>
+    </div>
+  </div>
+  <p class="crop-hint" id="cropInfo"></p>
+  <div class="crop-tools">
+    <div class="crop-ratios" id="cropRatios" role="group" aria-label="자르기 비율">
+      <button type="button" data-ratio="free" class="on" aria-pressed="true">자유</button>
+      <button type="button" data-ratio="1:1" aria-pressed="false">1:1</button>
+      <button type="button" data-ratio="3:4" aria-pressed="false">3:4</button>
+      <button type="button" data-ratio="4:3" aria-pressed="false">4:3</button>
+    </div>
+  </div>
+  <div class="crop-tools second">
+    <button type="button" class="crop-side" id="cropAuto">✨ 자동 맞춤</button>
+    <button type="button" class="crop-side" id="cropRotate" aria-label="90도 회전">↺ 90°</button>
+  </div>
+  <div class="crop-foot">
+    <button type="button" class="crop-btn ghost" id="cropOriginal">원본 그대로</button>
+    <button type="button" class="crop-btn primary" id="cropApply">자르기 적용</button>
+  </div>
+</div>
+
 <!-- ═════════ 확인 대화상자 ═════════ -->
 <div class="overlay center" id="confirmWrap" hidden>
   <div class="confirm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
@@ -329,6 +369,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="./app.js?v=2"></script>
+<script src="./app.js?v=3"></script>
 </body>
 </html>

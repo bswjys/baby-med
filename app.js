@@ -6,7 +6,7 @@
   'use strict';
 
   /* ───────── 기본값 ───────── */
-  const VERSION = '2';
+  const VERSION = '3';
   const STORE_KEY = 'babymed.v1';
   const WHO_KEY = 'babymed.who.v1';
   const SHARE_KEY = 'babymed.share.v1';
@@ -435,7 +435,7 @@
   /* ───────── 시트 열기/닫기 + 스크롤 고정 ───────── */
   function anyModalOpen() {
     return !$('medWrap').hidden || !$('visitWrap').hidden || !$('setWrap').hidden
-      || !$('confirmWrap').hidden || !$('photoViewer').hidden;
+      || !$('confirmWrap').hidden || !$('photoViewer').hidden || !$('cropWrap').hidden;
   }
   function syncLock() {
     const locked = document.body.classList.contains('modal-open');
@@ -480,6 +480,537 @@
   }
 
   /* ───────── 사진 ───────── */
+/* ── 사진 자르기(크롭) ─────────────────────────
+   사진을 고르면 바로 붙이지 않고, 이 화면에서 자를 곳을 정한 뒤 붙인다.
+   · 네 모서리 핸들 + 박스 안쪽 드래그로 자유롭게 조절 (Pointer Events, touch-action: none)
+   · 비율 자유 / 1:1 / 3:4 / 4:3 · ↺ 90° 회전
+   · `원본 그대로` 또는 `자르기 적용` → JPEG 로 압축해 넘긴다 */
+function createCropper(options) {
+  const LIMIT = Math.max(120, Number(options.maxSide) || 900);
+  const QUALITY = Number(options.quality) || 0.8;
+  const WORK_MAX = 1600;      // 자를 때 쓰는 작업 해상도(긴 변)
+  const MIN_BOX = 44;         // 박스 최소 크기(화면 px)
+  const RATIOS = { '1:1': 1, '3:4': 3 / 4, '4:3': 4 / 3 };
+  const onLock = options.onLock || function () {};
+  const notify = options.notify || function () {};
+
+  const byId = (id) => document.getElementById(id);
+
+  let queue = [];
+  let pos = 0;
+  let accept = null;
+  let onFail = null;
+  let busy = false;
+  let wired = false;
+
+  let img = null;             // 지금 사진
+  let base = null;            // 회전 전 작업 캔버스
+  let rot = 0;                // 0 / 90 / 180 / 270
+  let ratio = 'free';
+  let box = { x: 0, y: 0, w: 0, h: 0 };   // 화면 px, 프레임 기준
+  let k = 1;                  // 작업 px / 화면 px
+  let drag = null;
+
+  /* ── 열기 / 닫기 ── */
+  function open(files, hooks) {
+    const list = Array.from(files || []).filter((f) => f && String(f.type || '').indexOf('image/') === 0);
+    if (!list.length) {
+      if (hooks && hooks.onError) hooks.onError(null);
+      return false;
+    }
+    queue = list;
+    pos = 0;
+    busy = false;
+    drag = null;
+    accept = (hooks && hooks.accept) || function () { return true; };
+    onFail = (hooks && hooks.onError) || null;
+    wire();
+    byId('cropWrap').hidden = false;
+    onLock();
+    load();
+    return true;
+  }
+
+  function close() {
+    byId('cropWrap').hidden = true;
+    queue = [];
+    pos = 0;
+    drag = null;
+    busy = false;
+    img = null;
+    base = null;
+    const cv = byId('cropCanvas');
+    if (cv) { cv.width = 0; cv.height = 0; }
+    byId('cropInfo').textContent = '';
+    byId('cropCount').textContent = '';
+    onLock();
+  }
+
+  function shown() {
+    return !byId('cropWrap').hidden;
+  }
+
+  /* ── 사진 읽기 ── */
+  function load() {
+    if (pos >= queue.length) { close(); return; }
+    const file = queue[pos];
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      URL.revokeObjectURL(url);
+      img = im;
+      rot = 0;
+      ratio = 'free';
+      paintRatios();
+      byId('cropCount').textContent = queue.length > 1 ? `${pos + 1} / ${queue.length}` : '';
+      base = makeBase(im);
+      layout(true);
+      autoFit(false);
+    };
+    im.onerror = () => {
+      URL.revokeObjectURL(url);
+      if (onFail) onFail(file);
+      pos += 1;
+      setTimeout(load, 0);
+    };
+    im.src = url;
+  }
+
+  function makeBase(image) {
+    const w = image.naturalWidth || image.width || 1;
+    const h = image.naturalHeight || image.height || 1;
+    const s = Math.min(1, WORK_MAX / Math.max(w, h));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(w * s));
+    cv.height = Math.max(1, Math.round(h * s));
+    const c = cv.getContext('2d');
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, cv.width, cv.height);
+    c.drawImage(image, 0, 0, cv.width, cv.height);
+    return cv;
+  }
+
+  function rotSize() {
+    return rot % 180
+      ? { w: base.height, h: base.width }
+      : { w: base.width, h: base.height };
+  }
+
+  /* ── 그리기 ── */
+  function layout(reset) {
+    if (!img || !base) return;
+    const stage = byId('cropStage');
+    const frameEl = byId('cropFrame');
+    const canvasEl = byId('cropCanvas');
+    const cs = window.getComputedStyle(stage);
+    const aw = Math.max(80, stage.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
+    const ah = Math.max(80, stage.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
+    const rs = rotSize();
+    const fit = Math.min(aw / rs.w, ah / rs.h);
+    const dw = Math.max(1, Math.floor(rs.w * fit));
+    const dh = Math.max(1, Math.floor(rs.h * fit));
+    k = rs.w / dw;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvasEl.width = Math.max(1, Math.round(dw * dpr));
+    canvasEl.height = Math.max(1, Math.round(dh * dpr));
+    canvasEl.style.width = dw + 'px';
+    canvasEl.style.height = dh + 'px';
+    frameEl.style.width = dw + 'px';
+    frameEl.style.height = dh + 'px';
+
+    drawCanvas();
+    if (reset) resetBox();
+  }
+
+  function drawCanvas() {
+    const canvasEl = byId('cropCanvas');
+    const c = canvasEl.getContext('2d');
+    const rs = rotSize();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, canvasEl.width, canvasEl.height);
+    const s = canvasEl.width / rs.w;
+    c.translate(canvasEl.width / 2, canvasEl.height / 2);
+    c.rotate((rot * Math.PI) / 180);
+    c.scale(s, s);
+    c.drawImage(base, -base.width / 2, -base.height / 2);
+  }
+
+  function frameW() { return parseFloat(byId('cropFrame').style.width) || byId('cropFrame').clientWidth || 1; }
+  function frameH() { return parseFloat(byId('cropFrame').style.height) || byId('cropFrame').clientHeight || 1; }
+
+  function paintBox() {
+    const b = byId('cropBox');
+    b.style.left = box.x + 'px';
+    b.style.top = box.y + 'px';
+    b.style.width = box.w + 'px';
+    b.style.height = box.h + 'px';
+    const holds = byId('cropHandles');
+    const corners = [['nw', box.x, box.y], ['ne', box.x + box.w, box.y],
+      ['sw', box.x, box.y + box.h], ['se', box.x + box.w, box.y + box.h]];
+    corners.forEach(([name, x, y]) => {
+      const el = holds.querySelector('[data-h="' + name + '"]');
+      if (!el) return;
+      el.style.left = (x - 22) + 'px';
+      el.style.top = (y - 22) + 'px';
+    });
+    const info = byId('cropInfo');
+    if (info) info.textContent = `${Math.round(box.w * k)} × ${Math.round(box.h * k)} px`;
+  }
+
+  function setBox(x, y, w, h) {
+    const W = frameW();
+    const H = frameH();
+    w = Math.max(MIN_BOX, Math.min(W, w));
+    h = Math.max(MIN_BOX, Math.min(H, h));
+    box = {
+      x: Math.max(0, Math.min(W - w, x)),
+      y: Math.max(0, Math.min(H - h, y)),
+      w: w,
+      h: h,
+    };
+    paintBox();
+  }
+
+  /* ── 비율 ── */
+  function paintRatios() {
+    Array.prototype.forEach.call(document.querySelectorAll('#cropRatios button'), (b) => {
+      const on = b.dataset.ratio === ratio;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function applyRatio() {
+    const W = frameW();
+    const H = frameH();
+    const R = RATIOS[ratio];
+    if (!R) { paintBox(); return; }
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    let w = Math.min(W, box.w);
+    let h = Math.min(H, box.h);
+    if (w / h > R) w = h * R; else h = w / R;
+    w = Math.max(MIN_BOX, w);
+    h = Math.max(MIN_BOX, h);
+    setBox(cx - w / 2, cy - h / 2, w, h);
+  }
+
+  function pickRatio(name) {
+    ratio = name;
+    paintRatios();
+    applyRatio();
+  }
+
+  /* 처음엔 사진 전체를 살짝 남긴 채 잡아, 자를 곳이 눈에 보이게 한다. */
+  function resetBox() {
+    const W = frameW();
+    const H = frameH();
+    const pad = Math.max(6, Math.min(16, Math.round(Math.min(W, H) * 0.035)));
+    setBox(pad, pad, W - pad * 2, H - pad * 2);
+    if (ratio !== 'free') applyRatio();
+    else paintBox();
+  }
+
+  /* ── 자동 영역 감지 ──
+     사진을 작게 줄여 밝기만 보고, 가장자리(배경)와 다른 종이 영역의 네모를 찾는다.
+     너무 작거나 사진 전체와 비슷하면 null → 기본 사각형을 그대로 쓴다. */
+  function detectPaper() {
+    const rs = rotSize();
+    const fit = Math.min(1, 160 / Math.max(rs.w, rs.h));
+    const w = Math.max(8, Math.round(rs.w * fit));
+    const h = Math.max(8, Math.round(rs.h * fit));
+    const cv = document.createElement('canvas');
+    cv.width = w;
+    cv.height = h;
+    const c = cv.getContext('2d');
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, w, h);
+    const s = w / rs.w;
+    c.translate(w / 2, h / 2);
+    c.rotate((rot * Math.PI) / 180);
+    c.scale(s, s);
+    c.drawImage(base, -base.width / 2, -base.height / 2);
+    let px = null;
+    try { px = c.getImageData(0, 0, w, h).data; } catch (err) { return null; }
+    const lum = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i += 1) {
+      lum[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2];
+    }
+    const bg = borderMedian(lum, w, h);
+    const bright = bg < 215 ? boxOf(lum, w, h, (v) => v > bg + 22) : null;
+    const dark = bg > 40 ? boxOf(lum, w, h, (v) => v < bg - 22) : null;
+    if (bright && dark) return (bright.w * bright.h >= dark.w * dark.h) ? bright : dark;
+    return bright || dark;
+  }
+
+  /* 가장자리 띠의 밝기 중앙값 = 배경 밝기 */
+  function borderMedian(lum, w, h) {
+    const ring = Math.max(1, Math.round(Math.min(w, h) * 0.05));
+    const vals = [];
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (x < ring || y < ring || x >= w - ring || y >= h - ring) vals.push(lum[y * w + x]);
+      }
+    }
+    vals.sort((a, b) => a - b);
+    return vals.length ? vals[Math.floor(vals.length / 2)] : 128;
+  }
+
+  function boxOf(lum, w, h, test) {
+    const colHits = new Int32Array(w);
+    const rowHits = new Int32Array(h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (test(lum[y * w + x])) { colHits[x] += 1; rowHits[y] += 1; }
+      }
+    }
+    const colMin = Math.max(2, Math.floor(h * 0.18));
+    const rowMin = Math.max(2, Math.floor(w * 0.18));
+    let x1 = -1;
+    let x2 = -1;
+    let y1 = -1;
+    let y2 = -1;
+    for (let x = 0; x < w; x += 1) if (colHits[x] >= colMin) { if (x1 < 0) x1 = x; x2 = x; }
+    for (let y = 0; y < h; y += 1) if (rowHits[y] >= rowMin) { if (y1 < 0) y1 = y; y2 = y; }
+    if (x1 < 0 || y1 < 0 || x2 <= x1 || y2 <= y1) return null;
+    x1 = Math.max(0, x1 - 1);
+    y1 = Math.max(0, y1 - 1);
+    x2 = Math.min(w - 1, x2 + 1);
+    y2 = Math.min(h - 1, y2 + 1);
+    const bw = x2 - x1 + 1;
+    const bh = y2 - y1 + 1;
+    const share = (bw * bh) / (w * h);
+    if (share < 0.12 || share > 0.95) return null;
+    if (bw < w * 0.10 || bh < h * 0.10) return null;
+    /* 글자 줄처럼 성긴 무늬가 아니라, 속이 꽉 찬 덩어리여야 종이로 본다. */
+    let hits = 0;
+    for (let y = y1; y <= y2; y += 1) {
+      for (let x = x1; x <= x2; x += 1) if (test(lum[y * w + x])) hits += 1;
+    }
+    if (hits / (bw * bh) < 0.55) return null;
+    return { x: x1 / w, y: y1 / h, w: bw / w, h: bh / h };
+  }
+
+  /* ✨ 자동 맞춤 — 찾으면 그 영역으로, 못 찾으면 기본 사각형으로 */
+  function autoFit(loud) {
+    if (!img || !base) return false;
+    const r = detectPaper();
+    const W = frameW();
+    const H = frameH();
+    if (!r) {
+      resetBox();
+      if (loud) notify('종이 영역을 찾지 못했어요. 손가락으로 맞춰 주세요.');
+      return false;
+    }
+    setBox(r.x * W, r.y * H, r.w * W, r.h * H);
+    if (ratio !== 'free') applyRatio();
+    if (loud) notify('자를 곳을 자동으로 맞췄어요.');
+    return true;
+  }
+
+  function rotate() {
+    if (!img) return;
+    rot = (rot + 90) % 360;
+    layout(true);
+  }
+
+  /* ── 손가락 · 마우스 ── */
+  function pointOf(e) {
+    const r = byId('cropFrame').getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function onDown(e) {
+    if (!img) return;
+    const t = e.target;
+    const handle = t && t.closest ? t.closest('[data-h]') : null;
+    const inBox = t && t.closest ? t.closest('#cropBox') : null;
+    if (!handle && !inBox) return;
+    e.preventDefault();
+    const p = pointOf(e);
+    drag = {
+      id: e.pointerId,
+      mode: handle ? handle.dataset.h : 'move',
+      x: p.x,
+      y: p.y,
+      start: { x: box.x, y: box.y, w: box.w, h: box.h },
+    };
+    try { byId('cropFrame').setPointerCapture(e.pointerId); } catch (err) { /* 사파리 구버전 */ }
+  }
+
+  function onMove(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    e.preventDefault();
+    const p = pointOf(e);
+    const dx = p.x - drag.x;
+    const dy = p.y - drag.y;
+    const b = drag.start;
+    if (drag.mode === 'move') {
+      setBox(b.x + dx, b.y + dy, b.w, b.h);
+      return;
+    }
+    resizeCorner(drag.mode, b, dx, dy);
+  }
+
+  function resizeCorner(mode, b, dx, dy) {
+    const W = frameW();
+    const H = frameH();
+    const west = mode.indexOf('w') >= 0;
+    const east = mode.indexOf('e') >= 0;
+    const north = mode.indexOf('n') >= 0;
+    const south = mode.indexOf('s') >= 0;
+
+    let x1 = b.x;
+    let y1 = b.y;
+    let x2 = b.x + b.w;
+    let y2 = b.y + b.h;
+    if (west) x1 = Math.min(b.x + dx, x2 - MIN_BOX);
+    if (east) x2 = Math.max(b.x + b.w + dx, x1 + MIN_BOX);
+    if (north) y1 = Math.min(b.y + dy, y2 - MIN_BOX);
+    if (south) y2 = Math.max(b.y + b.h + dy, y1 + MIN_BOX);
+    x1 = Math.max(0, x1);
+    y1 = Math.max(0, y1);
+    x2 = Math.min(W, x2);
+    y2 = Math.min(H, y2);
+
+    const R = RATIOS[ratio];
+    if (R) {
+      /* 움직이지 않는 반대 모서리를 기준으로 비율을 맞춘다 */
+      const ax = west ? x2 : x1;
+      const ay = north ? y2 : y1;
+      let w = Math.abs(x2 - x1);
+      let h = Math.abs(y2 - y1);
+      if (w / h > R) h = w / R; else w = h * R;
+      const maxW = west ? ax : W - ax;
+      const maxH = north ? ay : H - ay;
+      if (w > maxW) { w = maxW; h = w / R; }
+      if (h > maxH) { h = maxH; w = h * R; }
+      w = Math.max(MIN_BOX, w);
+      h = Math.max(MIN_BOX, h);
+      setBox(west ? ax - w : ax, north ? ay - h : ay, w, h);
+      return;
+    }
+    setBox(x1, y1, Math.max(MIN_BOX, x2 - x1), Math.max(MIN_BOX, y2 - y1));
+  }
+
+  function onUp(e) {
+    if (!drag) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== drag.id) return;
+    drag = null;
+  }
+
+  /* ── 잘라서 내보내기 ── */
+  function rotatedCanvas() {
+    const rs = rotSize();
+    const cv = document.createElement('canvas');
+    cv.width = rs.w;
+    cv.height = rs.h;
+    const c = cv.getContext('2d');
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, rs.w, rs.h);
+    c.translate(rs.w / 2, rs.h / 2);
+    c.rotate((rot * Math.PI) / 180);
+    c.drawImage(base, -base.width / 2, -base.height / 2);
+    return cv;
+  }
+
+  function encode(src, sx, sy, sw, sh) {
+    const scale = Math.min(1, LIMIT / Math.max(sw, sh));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(sw * scale));
+    cv.height = Math.max(1, Math.round(sh * scale));
+    const c = cv.getContext('2d');
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, cv.width, cv.height);
+    c.drawImage(src, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+    return cv.toDataURL('image/jpeg', QUALITY);
+  }
+
+  function cropDataUrl() {
+    const src = rotatedCanvas();
+    const sx = Math.max(0, Math.min(src.width - 1, Math.round(box.x * k)));
+    const sy = Math.max(0, Math.min(src.height - 1, Math.round(box.y * k)));
+    const sw = Math.max(1, Math.min(src.width - sx, Math.round(box.w * k)));
+    const sh = Math.max(1, Math.min(src.height - sy, Math.round(box.h * k)));
+    return encode(src, sx, sy, sw, sh);
+  }
+
+  function originalDataUrl() {
+    const src = rotatedCanvas();
+    return encode(src, 0, 0, src.width, src.height);
+  }
+
+  async function emit(mode) {
+    if (!img || !base || busy) return;
+    busy = true;
+    let dataUrl = '';
+    try {
+      dataUrl = mode === 'crop' ? cropDataUrl() : originalDataUrl();
+    } catch (err) {
+      dataUrl = '';
+    }
+    let keep = false;
+    if (dataUrl) {
+      try { keep = await accept(dataUrl); } catch (err) { keep = false; }
+    }
+    busy = false;
+    if (!keep) { close(); return; }
+    pos += 1;
+    if (pos >= queue.length) close();
+    else load();
+  }
+
+  /* ── 연결 ── */
+  function wire() {
+    if (wired) return;
+    wired = true;
+    byId('cropCancel').addEventListener('click', close);
+    byId('cropApply').addEventListener('click', () => emit('crop'));
+    byId('cropOriginal').addEventListener('click', () => emit('original'));
+    byId('cropRotate').addEventListener('click', rotate);
+    byId('cropAuto').addEventListener('click', () => autoFit(true));
+    byId('cropRatios').addEventListener('click', (e) => {
+      const b = e.target.closest ? e.target.closest('button[data-ratio]') : null;
+      if (b) pickRatio(b.dataset.ratio);
+    });
+    const frameEl = byId('cropFrame');
+    frameEl.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && shown()) close();
+    });
+    window.addEventListener('resize', () => {
+      if (shown() && img) layout(true);
+    });
+  }
+
+  return {
+    open: open,
+    close: close,
+    isOpen: shown,
+    rotate: rotate,
+    ratio: pickRatio,
+    auto: autoFit,
+    /* 검증용 */
+    state: () => ({
+      open: shown(),
+      index: pos + 1,
+      total: queue.length,
+      ratio: ratio,
+      rot: rot,
+      box: { x: box.x, y: box.y, w: box.w, h: box.h },
+      frame: { w: frameW(), h: frameH() },
+      source: base ? { w: base.width, h: base.height } : null,
+    }),
+  };
+}
+
+  const cropper = createCropper({ maxSide: 860, quality: 0.72, onLock: syncLock, notify: showToast });
+
   function compressImage(file, maxSide = 860, quality = 0.68) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
@@ -537,30 +1068,36 @@
     grid.innerHTML = cells + add;
   }
 
-  async function addPhotos(files, kind) {
+  /* 사진을 고르면 크롭 화면에서 자를 곳을 정한 뒤 붙인다. */
+  function addPhotos(files, kind) {
     if (!draft) return;
     const max = MAX_PHOTOS[draft.kind] || 2;
-    const list = Array.from(files || []);
-    if (!list.length) return;
+    const list = Array.from(files || []).filter((f) => String(f.type || '').startsWith('image/'));
+    if (!list.length) {
+      showToast('사진 파일만 붙일 수 있어요');
+      return;
+    }
     const room = max - draft.photos.length;
     if (room <= 0) {
       showToast(`사진은 ${max}장까지 붙일 수 있어요`);
       return;
     }
-    const use = list.slice(0, room);
-    if (list.length > room) showToast(`사진은 ${max}장까지라 ${room}장만 넣었어요`);
-    let failed = 0;
-    for (const file of use) {
-      if (!String(file.type || '').startsWith('image/')) { failed += 1; continue; }
-      try {
-        const shot = await compressImage(file);
-        if (draft.photos.length < max) draft.photos.push({ src: shot.src, kind: kind === 'rx' ? 'rx' : 'receipt' });
-      } catch (err) {
-        failed += 1;
-      }
-    }
-    renderPhotos();
-    if (failed && failed === use.length) showToast('사진을 읽지 못했어요');
+    if (list.length > room) showToast(`사진은 ${max}장까지라 ${room}장만 넣을게요`);
+    const tag = kind === 'rx' ? 'rx' : 'receipt';
+    cropper.open(list.slice(0, room), {
+      accept: (dataUrl) => {
+        if (!draft) return false;
+        const cap = MAX_PHOTOS[draft.kind] || 2;
+        if (draft.photos.length >= cap) {
+          showToast(`사진은 ${cap}장까지 붙일 수 있어요`);
+          return false;
+        }
+        draft.photos.push({ src: dataUrl, kind: tag });
+        renderPhotos();
+        return true;
+      },
+      onError: () => showToast('사진을 읽지 못했어요'),
+    });
   }
 
   function openViewer(src, cap) {
@@ -1564,6 +2101,7 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (!$('cropWrap').hidden) return;   // 크롭 화면이 알아서 닫는다
       if (!$('photoViewer').hidden) closeViewer();
       else if (!$('confirmWrap').hidden) resolveConfirm(false);
       else if (!$('setWrap').hidden) hide('setWrap');
@@ -1646,6 +2184,7 @@
       maxPhotos: { ...MAX_PHOTOS },
       photos: () => (draft ? draft.photos.map((p) => ({ kind: p.kind, len: p.src.length })) : []),
       photoSrcs: () => (draft ? draft.photos.map((p) => p.src) : []),
+      crop: () => cropper.state(),
       draft: () => (draft ? JSON.parse(JSON.stringify({ ...draft, photos: draft.photos.map((p) => ({ kind: p.kind })) })) : null),
     };
     document.documentElement.dataset.ready = '1';
